@@ -70,3 +70,12 @@ Where elite reference values exist, they are shown under the rep numbers: Nagao 
 - The bar position is estimated from the hand (wrist and knuckles), not from detecting the barbell itself.
 - "Low back arch" is a proxy: it measures how far the hips move forward of the shoulder–ankle line.
 - Absolute distances depend on the height you enter and on how square to the side the camera is.
+
+## License
+The code is [MIT](LICENSE).
+
+The deployed site also serves files that `npm install` downloads. These are not part of this repository and keep their own Apache 2.0 license:
+- the MediaPipe pose models
+- the MediaPipe WASM runtime from `@mediapipe/tasks-vision`
+
+The technique sources linked in the app belong to their authors. The app only links to them.
