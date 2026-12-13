@@ -2,9 +2,13 @@
 
 Local video analysis for the Olympic lifts: **snatch and clean & jerk**. The analysis code also supports push press and strict press, but those are hidden from the exercise menu for now; add their `<option>`s back in `index.html` to show them. Import a side-view video and get bar path, bar speed, joint angles, rep and phase detection, and scored form checks, all overlaid on the video.
 
+**Why Olympic lifting?** The app focuses on the snatch and clean & jerk because that's where my own training background is, so those are the lifts I can judge the checks for. Other lifts and sports are very welcome: if you want to improve the existing checks or add new exercises, open an issue or a pull request.
+
 Everything runs in your browser on your machine. MediaPipe Pose runs through WebAssembly/WebGPU, and the model files are served from `public/`, so nothing is uploaded.
 
 **Live:** https://tagorpetrosian.github.io/lift-watch/ (deployed by GitHub Actions on every push to `main`).
+
+> **Disclaimer:** Lift Watch is for personal, non-commercial, informational and educational use only. It is a training aid that supports a qualified weightlifting coach. It does not replace one. It is not medical, physiotherapy or professional coaching advice. Its measurements, scores and cues are automated estimates from a single video. They can be inaccurate or incomplete, and many limits are the app's own estimates rather than established standards (see [Technique checks and sources](#technique-checks-and-sources)). Have a coach review your technique before you change your training based on its output. Weightlifting carries a risk of injury: consult a medical professional before starting or changing a training programme, and stop if you feel pain. The software is provided "as is", without warranty of any kind (see [LICENSE](LICENSE)). You use it at your own risk, and to the fullest extent permitted by law the authors are not liable for any injury, loss or damage arising from its use or from reliance on its output.
 
 ## Run
 
@@ -37,6 +41,17 @@ If the model download failed, run `npm run setup` again.
      - Snatch: pull 1 → pull 2 → turnover → recover → lower.
      - Clean & jerk: pull 1 → pull 2 → catch → stand → dip → drive → receive → recover → lower.
      - If a clean & jerk clip starts with the bar already in the rack, only the jerk is analysed.
+   - Variants are detected per rep, with no extra menu items. Each rep gets its own title and phases:
+     - Hang: the bar starts above the floor (below the hips). The rep shows hang → pull 2 → …, with no pull 1 unless the hang starts below the knee. The hang level (below the knee, the knee, mid-thigh, the hip) comes from where the bar is when the upward pull starts.
+     - Power: the hip joint is at least 6 cm above the knee joint at the bottom of the catch, which approximates "hip crease above the top of the knee". Otherwise the rep is a squat catch.
+     - With Clean & jerk selected, a rep can be a clean & jerk, a clean only (pull 1 → pull 2 → catch → stand → lower) or a jerk only.
+     - Grading follows the variant:
+       - Hang starts skip the floor-only checks (bar over the balls of the feet, arms vertical, bar moving toward you). They are graded on the hang position instead: shoulders over the bar, balance over the feet, and arms long until full extension.
+       - Power catches add "sit into the catch" (no stiff-legged landing) and, for the snatch, "torso upright in the catch". Catch depth itself is never failed, because it is what makes the lift a power lift.
+       - Elite reference numbers (bar height, drop, bar shift) come from competition snatches, so they are shown only for floor squat snatches.
+       - The motionless finish is at most a warning. It is skipped when the clip doesn't show the lifter standing.
+   - Handheld footage: the floor line and the scale are measured per frame, from the feet and from torso, thigh and shin lengths. That way detection survives a phone that follows the lifter or zooms. Horizontal checks (bar path, balance) are still most reliable from a tripod, side-on, at hip height.
+   - `npm test` also runs any pose tracks saved in `tests/tracks/` (git-ignored, for your own clips).
    - The phase markers come from bar height, hip height and hip/knee extension:
      - Lift-off: last frame where the bar is at its lowest point.
      - Knee pass: bar rises above the knee.

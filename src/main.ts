@@ -1,4 +1,4 @@
-import { analyze, repScore, EXERCISES, type Analysis, type ExerciseId } from './analysis';
+import { analyze, repScore, EXERCISES, HANG_LABEL, type Analysis, type ExerciseId } from './analysis';
 import { extractPose, loadModel, modelStatus, type ModelSize, type PoseTrack } from './pose';
 import { drawChart, drawOverlay, chartFrameAt, COLORS } from './render';
 import { SOURCES, BASIS_LABEL, type SourceId } from './sources';
@@ -234,9 +234,9 @@ function openViewer() {
   show('viewer');
   video.src = videoUrl;
   video.currentTime = 0;
-  $('ex-title').textContent = EXERCISES[A.exercise].title;
   $('chart-label').textContent = A.chartLabel;
-  buildPhaseTabs();
+  tabsRep = undefined;
+  buildPhaseTabs(-1);
   buildRepCards();
   lastPhase = undefined;
   cards.scrollLeft = 0;
@@ -247,10 +247,19 @@ function openViewer() {
 const fmtClock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const frameAt = (t: number) => (A ? Math.max(0, Math.min(A.n - 1, Math.round(t * A.fps))) : 0);
 
-function buildPhaseTabs() {
+// Each rep can be a different lift (hang, power, clean only, jerk only...), so the title and phase
+// chips follow the rep in view.
+let tabsRep: number | undefined;
+function buildPhaseTabs(ri: number) {
+  if (ri === tabsRep) return;
+  tabsRep = ri;
+  const rep = A!.reps[ri];
+  // "Hang power snatch, from mid-thigh": the hang level goes in the line below (see render).
+  $('ex-title').textContent = (rep?.title ?? EXERCISES[A!.exercise].title).split(', ')[0];
   const box = $('phases');
   box.innerHTML = '';
-  for (const p of EXERCISES[A!.exercise].phases) {
+  lastPhase = undefined;
+  for (const p of rep?.phases ?? EXERCISES[A!.exercise].phases.filter((x) => x !== 'hang')) {
     const b = document.createElement('button');
     b.dataset.p = p;
     b.textContent = p;
@@ -271,7 +280,11 @@ function buildRepCards() {
   const reps = A!.reps;
   box.style.gridTemplateColumns = `repeat(${Math.max(3, Math.min(reps.length, 5))}, 1fr)`;
   if (!reps.length) {
-    box.innerHTML = '<div class="muted" style="grid-column:1/-1">No reps detected: the bar has to go from the shoulders to overhead.</div>';
+    box.innerHTML = `<div class="muted" style="grid-column:1/-1">No reps detected: ${
+      EXERCISES[A!.exercise].kind === 'oly'
+        ? 'the bar has to go from the floor or the hang to the shoulders or overhead, filmed from the side.'
+        : 'the bar has to go from the shoulders to overhead.'
+    }</div>`;
   }
   reps.forEach((r, k) => {
     const b = document.createElement('button');
@@ -310,13 +323,16 @@ function render(force = false) {
   const a = A;
   const ri = a.repOf[i];
   const rep = a.reps[ri];
+  buildPhaseTabs(ri);
 
   drawOverlay(overlay, a, i);
   drawChart(chart, a, i);
   $('clock').textContent = fmtClock(video.currentTime);
   $<HTMLInputElement>('scrub').value = String(Math.round((1000 * video.currentTime) / (a.duration || 1)));
   $('chart-time').textContent = `${a.t[i].toFixed(1)} of ${a.duration.toFixed(0)} s`;
-  $('ex-sub').textContent = rep ? `side view, rep ${ri + 1} of ${a.reps.length}` : 'side view, no reps detected';
+  $('ex-sub').textContent = rep
+    ? `${rep.variant.hang ? `from ${HANG_LABEL[rep.variant.hang]} · ` : ''}side view, rep ${ri + 1} of ${a.reps.length}`
+    : 'side view, no reps detected';
 
   const sc = rep ? repScore(rep, i) : null;
   $('score').textContent = sc == null ? '–' : String(sc);
@@ -541,9 +557,9 @@ $('export-json').addEventListener('click', () => {
   const out = {
     file: fileName, exercise: A.exercise, fps: A.fps, side: A.side, pxPerM: A.pxPerM,
     reps: A.reps.map((r) => ({
-      rep: r.index + 1, score: repScore(r),
+      rep: r.index + 1, lift: r.title, variant: r.variant, score: repScore(r),
       start: A!.t[r.start], end: A!.t[r.end],
-      phases: Object.fromEntries(Object.entries(r.marks).map(([p, f]) => [p, A!.t[f]])),
+      phases: Object.fromEntries(r.phases.map((p) => [p, A!.t[r.marks[p]]])),
       metrics: Object.fromEntries(r.metrics.map((m) => [m.id, { label: m.label, value: +m.value.toFixed(3), display: m.display }])),
       checks: r.checks.map(({ id, label, value, display, status, frame, cue, limit, basis, sources }) => ({
         id, label, value: +value.toFixed(3), display, status, measured_at_s: +A!.t[frame].toFixed(3), cue, limit, basis,

@@ -1,7 +1,10 @@
 // Synthetic lifts generated with a small 2D body model (leg + arm IK driven by keyframes),
 // used to sanity-check rep detection, phases, metrics and checks for every exercise.
 // Run: npm test
-import { analyze, repScore, EXERCISES, type ExerciseId } from '../src/analysis.ts';
+import { readFileSync } from 'node:fs';
+import { analyze, repScore, type ExerciseId } from '../src/analysis.ts';
+
+
 
 type V = { x: number; h: number }; // metres: x forward (lifter faces +x), h above floor
 type BarK = { abs: [h: number, x: number] } | { sh: [dy: number, dx: number] };
@@ -72,25 +75,49 @@ function simulate(kfs: KF[], reps: number, repLen: number, pressRack = false, le
   return { fps, width: 800, height: 1300, duration, frames };
 }
 
-const SCENARIOS: { ex: ExerciseId; reps: number; repLen: number; kfs: KF[]; liftoff: number; pressRack?: boolean }[] = [
+const SCENARIOS: { ex: ExerciseId; reps: number; repLen: number; kfs: KF[]; liftoff: number; pressRack?: boolean; title?: string; phases?: string[] }[] = [
   {
     ex: 'push-press', reps: 3, repLen: 3.2, liftoff: 0.3, pressRack: true,
     kfs: [[0, 0.98, 0, PRESS_RACK], [0.3, 0.98, 0, PRESS_RACK], [0.6, 0.9, 0, PRESS_RACK, -0.05], [0.75, 0.98, 0, { sh: [0.1, 0.03] }],
       [1.5, 0.98, 0, OH], [1.8, 0.98, 0, OH], [2.6, 0.98, 0, PRESS_RACK], [3.2, 0.98, 0, PRESS_RACK]],
   },
   {
-    ex: 'snatch', reps: 2, repLen: 5.5, liftoff: 0.5,
+    ex: 'snatch', reps: 2, repLen: 5.5, liftoff: 0.5, title: 'Snatch',
     kfs: [[0, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [0.5, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [1.0, 0.8, 50, { abs: [0.56, -0.02] }, -0.37],
       [1.3, 1.02, -5, { abs: [0.95, 0] }], [1.5, 0.8, 5, { abs: [1.3, 0.02] }], [1.8, 0.45, 15, { sh: [0.6, 0.085] }],
       [2.2, 0.45, 15, { sh: [0.6, 0.085] }], [3.0, 0.98, 0, OH], [4.0, 0.98, 0, OH], [4.6, 0.98, 10, { abs: [0.9, 0.05] }],
       [5.5, 0.98, 10, { abs: [0.9, 0.05] }]],
   },
   {
-    ex: 'clean-jerk', reps: 2, repLen: 8.5, liftoff: 0.5,
+    ex: 'clean-jerk', reps: 2, repLen: 8.5, liftoff: 0.5, title: 'Clean & jerk',
     kfs: [[0, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [0.5, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [1.0, 0.8, 50, { abs: [0.56, -0.02] }, -0.37],
       [1.3, 1.02, -5, { abs: [0.85, 0] }], [1.5, 0.8, 10, { abs: [1.25, 0.03] }], [1.75, 0.45, 20, RACK], [2.0, 0.45, 20, RACK],
       [2.8, 0.98, 0, RACK], [3.8, 0.98, 0, RACK], [4.1, 0.81, 0, RACK, -0.05], [4.3, 1.02, 0, { sh: [0.2, 0.05] }],
       [4.55, 0.8, 0, OH], [5.4, 0.98, 0, OH], [6.4, 0.98, 0, OH], [7.0, 0.98, 10, { abs: [0.9, 0.05] }], [8.5, 0.98, 10, { abs: [0.9, 0.05] }]],
+  },
+  {
+    // Stand with the bar, lower it to mid-thigh, pause, then snatch and catch above parallel.
+    ex: 'snatch', reps: 2, repLen: 5.5, liftoff: 0.5, title: 'Hang power snatch, from mid-thigh',
+    phases: ['hang', 'pull 2', 'turnover', 'recover', 'lower'],
+    kfs: [[0, 0.98, 0, { abs: [0.86, 0.03] }], [0.5, 0.98, 0, { abs: [0.86, 0.03] }], [1.1, 0.86, 30, { abs: [0.66, 0.04] }, -0.13],
+      [1.4, 0.86, 30, { abs: [0.66, 0.04] }, -0.13], [1.65, 1.02, -5, { abs: [0.95, 0] }], [1.85, 0.85, 5, { abs: [1.3, 0.02] }],
+      [2.1, 0.76, 8, OH], [2.4, 0.76, 8, OH], [3.0, 0.98, 0, OH], [4.0, 0.98, 0, OH],
+      [4.6, 0.98, 10, { abs: [0.86, 0.03] }], [5.5, 0.98, 0, { abs: [0.86, 0.03] }]],
+  },
+  {
+    // Power clean from the floor, stand, then lower the bar to the hips: no jerk.
+    ex: 'clean-jerk', reps: 2, repLen: 6, liftoff: 0.5, title: 'Power clean',
+    phases: ['pull 1', 'pull 2', 'catch', 'stand', 'lower'],
+    kfs: [[0, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [0.5, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [1.0, 0.8, 50, { abs: [0.56, -0.02] }, -0.37],
+      [1.3, 1.02, -5, { abs: [0.85, 0] }], [1.5, 0.85, 8, { abs: [1.25, 0.03] }], [1.7, 0.75, 15, RACK], [1.9, 0.75, 15, RACK],
+      [2.5, 0.98, 0, RACK], [3.8, 0.98, 0, RACK], [4.4, 0.98, 0, { abs: [0.88, 0.05] }], [6.0, 0.98, 0, { abs: [0.88, 0.05] }]],
+  },
+  {
+    // Clip starts with the bar already racked: jerk only.
+    ex: 'clean-jerk', reps: 2, repLen: 5, liftoff: 0.8, title: 'Jerk',
+    phases: ['dip', 'drive', 'receive', 'recover', 'lower'],
+    kfs: [[0, 0.98, 0, RACK], [0.8, 0.98, 0, RACK], [1.1, 0.81, 0, RACK, -0.05], [1.3, 1.02, 0, { sh: [0.2, 0.05] }],
+      [1.55, 0.8, 0, OH], [2.4, 0.98, 0, OH], [3.4, 0.98, 0, OH], [4.2, 0.98, 0, RACK], [5.0, 0.98, 0, RACK]],
   },
 ];
 
@@ -106,8 +133,8 @@ for (const sc of SCENARIOS) {
   expect(Math.abs(A.pxPerM - PPM) / PPM < 0.06, 'scale within 6%');
   expect(A.reps.length === sc.reps, `found ${sc.reps} reps`);
   for (const r of A.reps) {
-    const phases = EXERCISES[sc.ex].phases.filter((p) => r.marks[p] != null);
-    console.log(`  rep ${r.index + 1} score ${repScore(r)} | ` + phases.map((p) => `${p} ${A.t[r.marks[p]].toFixed(2)}`).join(' · ') + ` · end ${A.t[r.end].toFixed(2)}`);
+    const phases = r.phases;
+    console.log(`  rep ${r.index + 1} ${r.title} | score ${repScore(r)} | ` + phases.map((p) => `${p} ${A.t[r.marks[p]].toFixed(2)}`).join(' · ') + ` · end ${A.t[r.end].toFixed(2)}`);
     console.log('    ' + r.metrics.map((m) => `${m.label}=${m.display}`).join(' | '));
     console.log('    ' + r.checks.map((c) => `${c.id}=${c.display}:${c.status}`).join('  '));
     const fr = phases.map((p) => r.marks[p]);
@@ -115,11 +142,13 @@ for (const sc of SCENARIOS) {
     const expectedStart = 0.4 + r.index * sc.repLen + sc.liftoff;
     expect(Math.abs(A.t[r.start] - expectedStart) < 0.2, `rep starts ≈ ${expectedStart.toFixed(2)} s (got ${A.t[r.start].toFixed(2)})`);
     expect((repScore(r) ?? 0) >= 80, 'clean synthetic rep scores ≥ 80');
+    if (sc.title) expect(r.title === sc.title, `title "${sc.title}" (got "${r.title}")`);
+    if (sc.phases) expect(r.phases.join() === sc.phases.join(), `phases ${sc.phases.join(' → ')} (got ${r.phases.join(' → ')})`);
   }
-  if (sc.ex === 'snatch') {
+  if (sc.ex === 'snatch' && sc.title === 'Snatch') {
     for (const r of A.reps) expect(A.knee[r.marks.recover] < 100, 'snatch caught in a deep squat (knee < 100°)');
   }
-  if (sc.ex === 'clean-jerk') {
+  if (sc.title === 'Clean & jerk') {
     for (const r of A.reps) {
       const dip = r.metrics.find((m) => m.id === 'jerk-dip')!.value;
       expect(Math.abs(dip - 0.17) < 0.03, `jerk dip ≈ 17 cm (got ${(dip * 100).toFixed(1)})`);
@@ -127,5 +156,37 @@ for (const sc of SCENARIOS) {
     }
   }
 }
+// Variant-specific checks on the synthetic lifts.
+{
+  const ids = (ex: ExerciseId, title: string) => {
+    const sc = SCENARIOS.find((x) => x.title === title)!;
+    const A = analyze(simulate(sc.kfs, sc.reps, sc.repLen, sc.pressRack), { heightCm: HEIGHT_CM, exercise: ex });
+    return A.reps[0].checks.map((c) => c.id);
+  };
+  console.log('\n== variant checks');
+  const hang = ids('snatch', 'Hang power snatch, from mid-thigh');
+  expect(['hang', 'hang-balance', 'hang-arms', 'power-knees', 'power-torso'].every((id) => hang.includes(id)), 'hang power snatch gets hang and power checks');
+  expect(!hang.includes('start') && !hang.includes('toward'), 'hang snatch skips floor-only checks');
+  const squat = ids('snatch', 'Snatch');
+  expect(!squat.some((id) => id.startsWith('power-') || id.startsWith('hang')), 'squat snatch from the floor has no hang/power checks');
+  expect(ids('clean-jerk', 'Power clean').includes('clean-power-knees'), 'power clean gets the power catch check');
+}
+
+// Real clips (local only: tests/ is git-ignored). Each file name says what was lifted.
+const REAL: Record<string, { ex: ExerciseId; titles: string[] }> = {
+  'hang-snatch.json': { ex: 'snatch', titles: ['Hang snatch, from the hip'] },
+  'snatch.json': { ex: 'snatch', titles: ['Power snatch', 'Snatch'] },
+  'clean&jerk.json': { ex: 'clean-jerk', titles: ['Clean & jerk'] },
+};
+const dir = new URL('../tests/tracks/', import.meta.url);
+for (const [file, want] of Object.entries(REAL)) {
+  let track;
+  try { track = JSON.parse(readFileSync(new URL(file, dir), 'utf8')); } catch { continue; }
+  const A = analyze(track, { heightCm: HEIGHT_CM, exercise: want.ex });
+  console.log(`\n== real: ${file}`);
+  for (const r of A.reps) console.log(`  rep ${r.index + 1} ${r.title} | score ${repScore(r)} | ` + r.phases.map((p) => `${p} ${A.t[r.marks[p]].toFixed(2)}`).join(' · '));
+  expect(A.reps.map((r) => r.title).join() === want.titles.join(), `reps: ${want.titles.join(', ')}`);
+}
+
 console.log(ok ? '\nALL OK' : '\nSOME CHECKS FAILED');
 process.exit(ok ? 0 : 1);
