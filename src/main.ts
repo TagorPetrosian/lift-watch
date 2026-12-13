@@ -1,0 +1,479 @@
+import { analyze, repScore, EXERCISES, type Analysis, type ExerciseId } from './analysis';
+import { extractPose, type ModelSize, type PoseTrack } from './pose';
+import { drawChart, drawOverlay, chartFrameAt, COLORS } from './render';
+import { SOURCES, BASIS_LABEL, type SourceId } from './sources';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const screens = { start: $('start'), processing: $('processing'), viewer: $('viewer') };
+function show(name: keyof typeof screens) {
+  for (const [k, el] of Object.entries(screens)) el.classList.toggle('hidden', k !== name);
+}
+
+const video = $<HTMLVideoElement>('video');
+const overlay = $<HTMLCanvasElement>('overlay');
+const chart = $<HTMLCanvasElement>('chart');
+let A: Analysis | null = null;
+let track: PoseTrack | null = null;
+let fileName = '';
+let videoUrl = '';
+let abort: AbortController | null = null;
+
+// ---------------- import ----------------
+const drop = $('drop');
+const fileInput = $<HTMLInputElement>('file');
+fileInput.addEventListener('change', () => fileInput.files?.[0] && run(fileInput.files[0]));
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => {
+  e.preventDefault();
+  drop.classList.remove('over');
+  const f = e.dataTransfer?.files[0];
+  if (f) run(f);
+});
+
+async function run(file: File) {
+  fileName = file.name;
+  if (videoUrl) URL.revokeObjectURL(videoUrl);
+  videoUrl = URL.createObjectURL(file);
+  const fps = Number($<HTMLSelectElement>('opt-fps').value);
+  const model = $<HTMLSelectElement>('opt-model').value as ModelSize;
+
+  show('processing');
+  const label = $('proc-label');
+  const bar = $('proc-bar');
+  const preview = $('proc-preview');
+  preview.innerHTML = '';
+  label.textContent = 'Loading pose model…';
+  bar.style.width = '0%';
+  abort = new AbortController();
+  const t0 = performance.now();
+  try {
+    track = await extractPose(videoUrl, {
+      fps, model, signal: abort.signal,
+      onProgress(done, total, canvas, lm) {
+        if (!preview.firstChild) preview.appendChild(canvas);
+        if (lm) {
+          const ctx = canvas.getContext('2d')!;
+          ctx.fillStyle = COLORS.accent;
+          for (const p of lm) if (p.v > 0.5) ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+        }
+        bar.style.width = `${(100 * done) / total}%`;
+        const el = (performance.now() - t0) / 1000;
+        const eta = (el / done) * (total - done);
+        label.textContent = `Tracking pose: frame ${done} / ${total} · ${eta.toFixed(0)} s left`;
+      },
+    });
+    reanalyze();
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') {
+      console.error(e);
+      alert(`Analysis failed: ${(e as Error).message}`);
+    }
+    show('start');
+  }
+}
+$('proc-cancel').addEventListener('click', () => abort?.abort());
+
+// The dropdown only offers the Olympic lifts; the press analysis stays available through `exercise`.
+function reanalyze(exercise = $<HTMLSelectElement>('opt-ex').value as ExerciseId) {
+  if (!track) return;
+  const heightCm = Number($<HTMLInputElement>('opt-height').value) || 175;
+  A = analyze(track, { heightCm, exercise });
+  console.info('analysis', A);
+  openViewer();
+}
+
+// Dev only: open the viewer on a saved pose track without re-running the pose model,
+// e.g. __liftwatch.loadTrack(await (await fetch('/dev-tracks/snatch.json')).json(), 'snatch').
+if (import.meta.env.DEV) {
+  (window as unknown as Record<string, unknown>).__liftwatch = {
+    loadTrack(t: PoseTrack, exercise?: ExerciseId) {
+      track = t;
+      fileName = `${exercise ?? 'track'}.json`;
+      reanalyze(exercise);
+    },
+  };
+}
+
+// ---------------- viewer ----------------
+// Phones (portrait) stack the video over the panel; must match the 760px breakpoint in style.css.
+const phone = matchMedia('(max-width: 760px)');
+// Share of the screen height the video area gets on a phone; the ⤢ button toggles it.
+let videoShare = 0.5;
+
+function layout() {
+  if (!A) return;
+  const wrap = $('vwrap');
+  const panel = document.querySelector<HTMLElement>('.panel')!;
+  const transportH = (document.querySelector('.transport') as HTMLElement).offsetHeight;
+  let availW: number, availH: number;
+  if (phone.matches) {
+    const safeTop = parseFloat(getComputedStyle(document.querySelector('.stage')!).paddingTop) || 0;
+    availW = innerWidth;
+    availH = innerHeight * videoShare - transportH - safeTop;
+  } else {
+    availW = innerWidth - 32 - 12 - panel.offsetWidth;
+    availH = innerHeight - 32 - transportH;
+  }
+  const s = Math.min(availW / A.width, availH / A.height);
+  const h = Math.floor(A.height * s);
+  wrap.style.width = `${Math.floor(A.width * s)}px`;
+  wrap.style.height = `${h}px`;
+  panel.style.height = phone.matches ? '' : `${h + transportH}px`;
+  render(true);
+}
+addEventListener('resize', layout);
+
+$('grow').addEventListener('click', () => {
+  videoShare = videoShare === 0.5 ? 0.7 : 0.5;
+  layout();
+});
+
+// Card tabs (phones): tap to jump, swipe to move; the tab follows the swipe.
+const cards = $('cards');
+const navBtns = [...document.querySelectorAll<HTMLButtonElement>('#card-nav button')];
+navBtns.forEach((b) =>
+  b.addEventListener('click', () => cards.scrollTo({ left: Number(b.dataset.card) * cards.clientWidth, behavior: 'smooth' })),
+);
+cards.addEventListener('scroll', () => {
+  const k = Math.round(cards.scrollLeft / Math.max(1, cards.clientWidth));
+  navBtns.forEach((b, j) => b.classList.toggle('on', j === k));
+}, { passive: true });
+
+// Phones get the faster model by default: heavy is slow on a phone CPU/GPU.
+if (phone.matches) $<HTMLSelectElement>('opt-model').value = 'full';
+
+function openViewer() {
+  if (!A) return;
+  show('viewer');
+  video.src = videoUrl;
+  video.currentTime = 0;
+  $('ex-title').textContent = EXERCISES[A.exercise].title;
+  $('chart-label').textContent = A.chartLabel;
+  buildPhaseTabs();
+  buildRepCards();
+  lastPhase = undefined;
+  cards.scrollLeft = 0;
+  layout();
+  startLoop();
+}
+
+const fmtClock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const frameAt = (t: number) => (A ? Math.max(0, Math.min(A.n - 1, Math.round(t * A.fps))) : 0);
+
+function buildPhaseTabs() {
+  const box = $('phases');
+  box.innerHTML = '';
+  for (const p of EXERCISES[A!.exercise].phases) {
+    const b = document.createElement('button');
+    b.dataset.p = p;
+    b.textContent = p;
+    b.addEventListener('click', () => {
+      if (!A) return;
+      const r = A.reps[A.repOf[frameAt(video.currentTime)]];
+      if (!r || r.marks[p] == null) return;
+      video.pause();
+      seekFrame(r.marks[p]);
+    });
+    box.appendChild(b);
+  }
+}
+
+function buildRepCards() {
+  const box = $('reps');
+  box.innerHTML = '';
+  const reps = A!.reps;
+  box.style.gridTemplateColumns = `repeat(${Math.max(3, Math.min(reps.length, 5))}, 1fr)`;
+  if (!reps.length) {
+    box.innerHTML = '<div class="muted" style="grid-column:1/-1">No reps detected: the bar has to go from the shoulders to overhead.</div>';
+  }
+  reps.forEach((r, k) => {
+    const b = document.createElement('button');
+    b.className = 'rep';
+    b.innerHTML = `<div class="rt"><span>rep ${k + 1}</span><span class="rs">–</span></div><div class="ticks">${r.checks.map(() => '<i></i>').join('')}</div>`;
+    b.addEventListener('click', () => seekFrame(r.start));
+    box.appendChild(b);
+  });
+}
+
+function seekFrame(i: number) {
+  if (!A) return;
+  // A hair past the analysed timestamp: the video shows the frame we analysed and frameAt() rounds back to i.
+  video.currentTime = A.t[i] + 0.1 / A.fps;
+  render(true);
+}
+
+let lastFrame = -1;
+// Set by "Show this moment": while the video sits on that frame, the check or number it came from
+// shows its result even if it would normally still be "waiting".
+let focus: { key: string; frame: number } | null = null;
+function jumpTo(key: string, frame: number) {
+  if (!A) return;
+  video.pause();
+  focus = { key, frame };
+  seekFrame(frame);
+}
+const fmtMoment = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+let lastPhase: string | undefined;
+function render(force = false) {
+  if (!A) return;
+  const i = frameAt(video.currentTime);
+  if (i === lastFrame && !force) return;
+  lastFrame = i;
+  if (focus && focus.frame !== i) focus = null;
+  const a = A;
+  const ri = a.repOf[i];
+  const rep = a.reps[ri];
+
+  drawOverlay(overlay, a, i);
+  drawChart(chart, a, i);
+  $('clock').textContent = fmtClock(video.currentTime);
+  $<HTMLInputElement>('scrub').value = String(Math.round((1000 * video.currentTime) / (a.duration || 1)));
+  $('chart-time').textContent = `${a.t[i].toFixed(1)} of ${a.duration.toFixed(0)} s`;
+  $('ex-sub').textContent = rep ? `side view, rep ${ri + 1} of ${a.reps.length}` : 'side view, no reps detected';
+
+  const sc = rep ? repScore(rep, i) : null;
+  $('score').textContent = sc == null ? '–' : String(sc);
+
+  const ph = a.phase[i];
+  document.querySelectorAll<HTMLButtonElement>('#phases button').forEach((b) => b.classList.toggle('on', b.dataset.p === ph));
+  if (ph !== lastPhase) {
+    lastPhase = ph;
+    // On phones the chips scroll sideways: keep the current phase in view.
+    const box = $('phases');
+    const on = box.querySelector<HTMLElement>('button.on');
+    if (on && box.scrollWidth > box.clientWidth) {
+      box.scrollTo({ left: on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2, behavior: 'smooth' });
+    }
+  }
+
+  // Rep cards
+  document.querySelectorAll<HTMLElement>('#reps .rep').forEach((el, k) => {
+    const r = a.reps[k];
+    el.classList.toggle('on', k === ri);
+    const s = repScore(r, i);
+    el.querySelector('.rs')!.textContent = s == null ? '–' : String(s);
+    el.querySelectorAll<HTMLElement>('.ticks i').forEach((t, ci) => {
+      const c = r.checks[ci];
+      t.style.background = c.at <= i ? ({ pass: COLORS.accent, warn: COLORS.warn, fail: COLORS.fail })[c.status] : '';
+    });
+  });
+
+  // Speed
+  const v = a.speed[i];
+  $('speed').textContent = Math.abs(v) < 0.02 ? '0.00' : Math.abs(v).toFixed(2);
+  $('speed-state').textContent = Math.abs(v) < 0.05 ? 'bar still' : v > 0 ? 'bar moving up' : 'bar moving down';
+
+  // Rep numbers (shown once that part of the rep has happened)
+  const nums = $('nums');
+  $('nums-title').textContent = rep ? `Rep ${ri + 1} numbers` : 'Rep numbers';
+  if (rep) {
+    setHTML(nums, rep.metrics
+      .map((m) => {
+        const ref = m.ref ? `<div class="ref">${m.refSource ? srcLink(m.refSource, m.ref) : m.ref}</div>` : '';
+        const f = m.frame ?? m.at;
+        const known = i >= m.at || focus?.key === `m:${m.id}`;
+        return `<div class="metric${focus?.key === `m:${m.id}` ? ' focus' : ''}" data-id="${m.id}" title="Show this moment (${fmtMoment(a.t[f])})"><div class="k">${m.label}<span class="go">▶ ${fmtMoment(a.t[f])}</span></div><div class="v">${known ? m.display : '…'}</div>${ref}</div>`;
+      })
+      .join(''));
+  } else nums.innerHTML = '<div class="muted">–</div>';
+
+  // Live values
+  const torso = a.torso[i];
+  const sign = (v: number) => (v >= 0 ? '+' : '');
+  const barMid: [string, string, string] = ['accent', a.barFwd[i] < 0 ? 'Bar behind midfoot' : 'Bar in front of midfoot', `${Math.abs(a.barFwd[i] * 100).toFixed(0)} cm`];
+  const live: [string, string, string][] =
+    EXERCISES[a.exercise].kind === 'press'
+      ? [
+          ['1', 'Elbow', `${a.elbow[i].toFixed(0)}°`],
+          ['2', torso < 0 ? 'Torso back' : 'Torso forward', `${Math.abs(torso).toFixed(0)}°`],
+          ['3', 'Low back vs start', `${((a.hipFwd[i] - (rep ? a.hipFwd[rep.start] : a.hipFwd[0])) * 1000).toFixed(0)} mm`],
+          ['4', 'Knee', `${a.knee[i].toFixed(0)}°`],
+          ['', 'Forearm from vertical', `${a.forearm[i].toFixed(0)}°`],
+          barMid,
+          ['', 'Bar vs shoulder', `${sign(a.barH[i])}${(a.barH[i] * 100).toFixed(0)} cm`],
+        ]
+      : [
+          ['1', 'Elbow', `${a.elbow[i].toFixed(0)}°`],
+          ['2', torso < 0 ? 'Torso back' : 'Torso forward', `${Math.abs(torso).toFixed(0)}°`],
+          ['3', 'Hip angle', `${a.hipAng[i].toFixed(0)}°`],
+          ['4', 'Knee', `${a.knee[i].toFixed(0)}°`],
+          ['', 'Hip height', `${(a.hipH[i] * 100).toFixed(0)} cm`],
+          barMid,
+          ['', 'Bar height', `${(a.barFloor[i] * 100).toFixed(0)} cm`],
+          ['', 'Bar vs shoulder', `${sign(a.barH[i])}${(a.barH[i] * 100).toFixed(0)} cm`],
+        ];
+  $('live').innerHTML = live
+    .map(([n, k, val]) => `<li><span class="n ${/\d/.test(n) ? '' : 'small ' + n}">${/\d/.test(n) ? n : ''}</span><span>${k}</span><span class="v">${val}</span></li>`)
+    .join('');
+
+  // Checks
+  $('checks-title').textContent = rep ? `Rep ${ri + 1} checks` : 'Rep checks';
+  setHTML($('checks'), rep
+    ? rep.checks
+        .map((c) => {
+          const focused = focus?.key === `c:${c.id}`;
+          const known = c.at <= i || focused;
+          const open = openCheck === c.id;
+          const detail = open
+            ? `<div class="detail">
+                 ${known ? `<p class="dcue">${esc(c.cue)}</p>` : ''}
+                 <p>${esc(c.why)}</p>
+                 <p class="muted">${esc(c.limit)} · <span class="basis ${c.basis}">${BASIS_LABEL[c.basis]}</span></p>
+                 <p class="srcs">${c.sources.length ? 'Sources: ' + c.sources.map((s) => srcLink(s)).join(' · ') : '<span class="muted">No published source: general coaching practice</span>'}</p>
+                 <p><button class="jump${focused ? ' on' : ''}" data-frame="${c.frame}">▶ ${focused ? 'Showing' : 'Show'} this moment · ${fmtMoment(a.t[c.frame])}${a.phase[c.frame] ? ` · ${esc(a.phase[c.frame])}` : ''}</button></p>
+               </div>`
+            : '';
+          return `<li class="${known ? c.status : 'waiting'}${open ? ' open' : ''}" data-id="${c.id}"><div class="row"><span class="sq"></span><span>${esc(c.label)}</span><span class="st">${known ? c.display : 'waiting'}</span></div>${detail}</li>`;
+        })
+        .join('')
+    : '');
+
+  // Cue: the most recently settled check of this rep.
+  const cue = $('cue');
+  const focusedCheck = rep?.checks.find((c) => focus?.key === `c:${c.id}`);
+  const settled = focusedCheck ? [focusedCheck] : rep ? rep.checks.filter((c) => c.at <= i).sort((x, y) => y.at - x.at || rank(x) - rank(y)) : [];
+  if (settled.length) {
+    const c = settled[0];
+    cue.className = `cue ${c.status === 'pass' ? '' : c.status}`;
+    cue.textContent = c.cue;
+  } else {
+    cue.className = 'cue idle';
+    cue.textContent = rep ? 'Watching the setup…' : 'Waiting for a rep';
+  }
+}
+const rank = (c: { status: string }) => ({ fail: 0, warn: 1, pass: 2 })[c.status as 'pass'] ?? 3;
+
+// Only touch the DOM when the markup changed, so links and taps keep working during playback.
+const lastHTML = new WeakMap<HTMLElement, string>();
+function setHTML(el: HTMLElement, html: string) {
+  if (lastHTML.get(el) === html) return;
+  lastHTML.set(el, html);
+  el.innerHTML = html;
+}
+const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
+function srcLink(id: SourceId, text?: string) {
+  const s = SOURCES[id];
+  return `<a href="${s.url}" target="_blank" rel="noopener" title="${esc(s.title)}">${esc(text ?? s.short)}</a>`;
+}
+
+// Tap a check to see why it matters, its limits and its sources.
+let openCheck: string | null = null;
+$('checks').addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest('a')) return;
+  const jump = (e.target as HTMLElement).closest<HTMLElement>('button.jump');
+  const li = (e.target as HTMLElement).closest('li');
+  if (jump && li?.dataset.id) return jumpTo(`c:${li.dataset.id}`, Number(jump.dataset.frame));
+  if (!li?.dataset.id) return;
+  openCheck = openCheck === li.dataset.id ? null : li.dataset.id;
+  render(true);
+});
+
+// Tap a rep number to see the moment it was measured.
+$('nums').addEventListener('click', (e) => {
+  if (!A || (e.target as HTMLElement).closest('a')) return;
+  const el = (e.target as HTMLElement).closest<HTMLElement>('.metric');
+  const rep = A.reps[A.repOf[frameAt(video.currentTime)]];
+  const m = rep?.metrics.find((x) => x.id === el?.dataset.id);
+  if (m) jumpTo(`m:${m.id}`, m.frame ?? m.at);
+});
+
+let loopId = 0;
+function startLoop() {
+  cancelAnimationFrame(loopId);
+  const tick = () => {
+    render();
+    loopId = requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+// ---------------- controls ----------------
+const playBtn = $<HTMLButtonElement>('play');
+const togglePlay = () => (video.paused ? video.play() : video.pause());
+playBtn.addEventListener('click', togglePlay);
+video.addEventListener('click', togglePlay);
+video.addEventListener('play', () => (playBtn.textContent = 'Pause'));
+video.addEventListener('pause', () => (playBtn.textContent = 'Play'));
+video.addEventListener('loadedmetadata', layout);
+$<HTMLInputElement>('scrub').addEventListener('input', (e) => {
+  video.currentTime = (Number((e.target as HTMLInputElement).value) / 1000) * video.duration;
+});
+document.querySelectorAll<HTMLButtonElement>('#rate button').forEach((b) =>
+  b.addEventListener('click', () => {
+    video.playbackRate = Number(b.dataset.r);
+    document.querySelectorAll('#rate button').forEach((x) => x.classList.toggle('on', x === b));
+  }),
+);
+// Tap or drag along the chart to scrub (vertical drags still scroll the card).
+let chartDrag = false;
+chart.addEventListener('pointerdown', (e) => {
+  if (!A) return;
+  chartDrag = true;
+  chart.setPointerCapture(e.pointerId);
+  video.pause();
+  seekFrame(chartFrameAt(chart, A, e.clientX));
+});
+chart.addEventListener('pointermove', (e) => chartDrag && A && seekFrame(chartFrameAt(chart, A, e.clientX)));
+for (const ev of ['pointerup', 'pointercancel'] as const) chart.addEventListener(ev, () => (chartDrag = false));
+
+function step(d: number) {
+  if (!A) return;
+  video.pause();
+  seekFrame(Math.max(0, Math.min(A.n - 1, frameAt(video.currentTime) + d)));
+}
+$('step-back').addEventListener('click', () => step(-1));
+$('step-fwd').addEventListener('click', () => step(1));
+addEventListener('keydown', (e) => {
+  if (!A || screens.viewer.classList.contains('hidden')) return;
+  if ((e.target as HTMLElement).tagName === 'INPUT' && (e.target as HTMLInputElement).type !== 'range') return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  if (e.code === 'ArrowRight' || e.code === 'ArrowLeft') {
+    e.preventDefault();
+    step(e.code === 'ArrowRight' ? 1 : -1);
+  }
+});
+$('new').addEventListener('click', () => {
+  video.pause();
+  cancelAnimationFrame(loopId);
+  A = null;
+  fileInput.value = '';
+  show('start');
+});
+
+// ---------------- export ----------------
+function download(name: string, text: string, type: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const base = () => fileName.replace(/\.[^.]+$/, '') || 'lift';
+$('export-json').addEventListener('click', () => {
+  if (!A) return;
+  const out = {
+    file: fileName, exercise: A.exercise, fps: A.fps, side: A.side, pxPerM: A.pxPerM,
+    reps: A.reps.map((r) => ({
+      rep: r.index + 1, score: repScore(r),
+      start: A!.t[r.start], end: A!.t[r.end],
+      phases: Object.fromEntries(Object.entries(r.marks).map(([p, f]) => [p, A!.t[f]])),
+      metrics: Object.fromEntries(r.metrics.map((m) => [m.id, { label: m.label, value: +m.value.toFixed(3), display: m.display }])),
+      checks: r.checks.map(({ id, label, value, display, status, frame, cue, limit, basis, sources }) => ({
+        id, label, value: +value.toFixed(3), display, status, measured_at_s: +A!.t[frame].toFixed(3), cue, limit, basis,
+        sources: sources.map((s) => SOURCES[s].url),
+      })),
+    })),
+  };
+  download(`${base()}.analysis.json`, JSON.stringify(out, null, 2), 'application/json');
+});
+$('export-csv').addEventListener('click', () => {
+  if (!A) return;
+  const a = A;
+  const head = 't,phase,rep,bar_floor_cm,hip_h_cm,hip_deg,bar_h_cm,bar_speed_ms,knee_deg,elbow_deg,torso_deg,forearm_deg,bar_fwd_cm,hip_fwd_mm';
+  const rows = a.t.map((t, i) =>
+    [t.toFixed(3), a.phase[i], a.repOf[i] + 1, (a.barFloor[i] * 100).toFixed(1), (a.hipH[i] * 100).toFixed(1), a.hipAng[i].toFixed(1), (a.barH[i] * 100).toFixed(1), a.speed[i].toFixed(3), a.knee[i].toFixed(1),
+      a.elbow[i].toFixed(1), a.torso[i].toFixed(1), a.forearm[i].toFixed(1), (a.barFwd[i] * 100).toFixed(1), (a.hipFwd[i] * 1000).toFixed(0)].join(','),
+  );
+  download(`${base()}.frames.csv`, [head, ...rows].join('\n'), 'text/csv');
+});

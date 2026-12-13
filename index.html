@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d0f10" />
+    <title>Lift Watch</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <!-- 1. Import -->
+    <section id="start" class="screen">
+      <div class="start-card">
+        <h1>Lift<span>Watch</span></h1>
+        <p class="muted">Bar path, speed and form checks from a side-view video. Everything runs on this device.</p>
+        <label id="drop" class="drop">
+          <input id="file" type="file" accept="video/*" hidden />
+          <strong><span class="mouse-only">Drop a video here</span><span class="touch-only">Choose a video</span></strong>
+          <span class="muted"><span class="mouse-only">or click to choose. </span>Side view, whole body and feet in frame.</span>
+        </label>
+        <div class="opts">
+          <label>Exercise
+            <select id="opt-ex">
+              <!-- push-press and strict-press are still analysed by src/analysis.ts; hidden from the UI for now. -->
+              <option value="snatch" selected>Snatch</option>
+              <option value="clean-jerk">Clean &amp; jerk</option>
+            </select>
+          </label>
+          <label>Lifter height (cm)
+            <input id="opt-height" type="number" value="178" min="120" max="230" />
+          </label>
+          <label>Analysis rate
+            <select id="opt-fps">
+              <option value="15">15 fps (fast)</option>
+              <option value="30" selected>30 fps</option>
+              <option value="60">60 fps (slow-mo footage)</option>
+            </select>
+          </label>
+          <label>Pose model
+            <select id="opt-model">
+              <option value="heavy" selected>Heavy (most accurate)</option>
+              <option value="full">Full</option>
+              <option value="lite">Lite (fastest)</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint muted">Lifter height sets the pixel-to-cm scale for distances and bar speed. Snatch and clean &amp; jerk are fast, so use 60 fps if the footage has it. Keep the plates and the floor in frame.</p>
+      </div>
+    </section>
+
+    <!-- 2. Processing -->
+    <section id="processing" class="screen hidden">
+      <div class="proc-card">
+        <div id="proc-preview" class="proc-preview"></div>
+        <div class="bar"><div id="proc-bar"></div></div>
+        <div class="proc-row"><span id="proc-label">Loading pose model…</span><button id="proc-cancel" class="ghost">Cancel</button></div>
+      </div>
+    </section>
+
+    <!-- 3. Viewer -->
+    <section id="viewer" class="screen hidden">
+      <div class="stage">
+        <div id="vwrap" class="vwrap">
+          <video id="video" playsinline muted></video>
+          <canvas id="overlay"></canvas>
+          <div id="clock" class="clock">0:00</div>
+        </div>
+        <div class="transport">
+          <button id="play" class="ghost">Play</button>
+          <button id="step-back" class="ghost icon" aria-label="Previous frame">‹</button>
+          <button id="step-fwd" class="ghost icon" aria-label="Next frame">›</button>
+          <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Position" />
+          <div class="seg" id="rate">
+            <button data-r="0.25">¼×</button><button data-r="0.5">½×</button><button data-r="1" class="on">1×</button>
+          </div>
+          <button id="grow" class="ghost icon" aria-label="Bigger video">⤢</button>
+        </div>
+      </div>
+
+      <aside class="panel">
+        <!-- Pinned: score, phases, cue (and the card tabs on phones). -->
+        <div class="panel-top">
+          <header class="ph">
+            <div>
+              <div id="ex-title" class="title">Snatch</div>
+              <div id="ex-sub" class="muted">side view</div>
+            </div>
+            <div class="score"><span id="score">–</span><small>/100</small></div>
+          </header>
+          <div id="phases" class="phases"></div>
+          <div id="cue" class="cue"></div>
+          <nav id="card-nav" class="card-nav">
+            <button data-card="0" class="on">Bar</button><button data-card="1">Checks</button><button data-card="2">Live</button><button data-card="3">Numbers</button>
+          </nav>
+        </div>
+
+        <!-- Stacked on desktop; swipe between them on phones. -->
+        <div id="cards" class="cards">
+          <section class="card">
+            <div id="reps" class="reps"></div>
+            <div class="sec-h"><span id="chart-label">Bar height vs shoulder</span><span id="chart-time" class="muted"></span></div>
+            <canvas id="chart" class="chart"></canvas>
+            <div class="speed">
+              <span id="speed" class="big">0.00</span><span class="unit">m/s</span>
+              <div class="speed-lbl"><div class="muted">bar speed now</div><div id="speed-state" class="accent">bar still</div></div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="sec-h"><span id="checks-title">Rep checks</span><span class="muted">tap one for why &amp; sources</span></div>
+            <ul id="checks" class="checks"></ul>
+          </section>
+
+          <section class="card">
+            <div class="sec-h"><span>Live</span><span class="muted">this frame</span></div>
+            <ul id="live" class="live"></ul>
+          </section>
+
+          <section class="card">
+            <div class="sec-h"><span id="nums-title">Rep numbers</span></div>
+            <div id="nums" class="nums"></div>
+            <footer class="tools">
+              <button id="export-json" class="ghost">Export JSON</button>
+              <button id="export-csv" class="ghost">Export CSV</button>
+              <button id="new" class="ghost">New video</button>
+            </footer>
+          </section>
+        </div>
+      </aside>
+    </section>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

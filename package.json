@@ -1,0 +1,22 @@
+{
+  "name": "lift-watch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local, in-browser barbell lift video analysis (pose estimation + rep metrics)",
+  "type": "module",
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "postinstall": "node scripts/setup.mjs",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --experimental-strip-types scripts/selftest.ts"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.3.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}
