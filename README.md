@@ -86,6 +86,11 @@ Where elite reference values exist, they are shown under the rep numbers: Nagao 
 - "Low back arch" is a proxy: it measures how far the hips move forward of the shoulder–ankle line.
 - Absolute distances depend on the height you enter and on how square to the side the camera is.
 
+## TODO
+- [ ] After testing, delete `public/dev-tracks/`. It holds local copies of personal test videos and pose tracks, used only by the dev server. It is not in git, but `npm run build` copies it into `dist/`. The originals stay in `tests/videos/` and `tests/tracks/`.
+- [ ] Hosting: GitHub Pages' free tier has a soft limit of about 100 GB of traffic a month, roughly 4,000 first-time visitors at about 25 MB each. Before real traffic, either serve the model and WASM files from public CDNs or move to Cloudflare Pages (no bandwidth cap, 25 MB file limit).
+- [ ] Domain: to drop the account name from the address, buy a custom domain or use a GitHub organisation, e.g. `liftwatch.github.io`. A custom domain also means building with `--base=/` instead of `--base=/lift-watch/`.
+
 ## License
 The code is [MIT](LICENSE).
 
