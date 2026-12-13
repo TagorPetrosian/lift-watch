@@ -4,6 +4,8 @@ Local video analysis for the Olympic lifts: **snatch and clean & jerk**. The ana
 
 Everything runs in your browser on your machine. MediaPipe Pose runs through WebAssembly/WebGPU, and the model files are served from `public/`, so nothing is uploaded.
 
+**Live:** https://tagorpetrosian.github.io/lift-watch/ (deployed by GitHub Actions on every push to `main`).
+
 ## Run
 
 ```bash
