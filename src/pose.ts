@@ -94,7 +94,7 @@ export function loadModel(model: ModelSize): Promise<PoseLandmarker> {
       });
     let lm: PoseLandmarker;
     try {
-      lm = await make('GPU');
+      lm = await withTimeout(make('GPU'), 25000, 'GPU start-up timed out');
     } catch (e) {
       console.warn('GPU delegate unavailable, falling back to CPU', e);
       lm = await make('CPU');
@@ -110,6 +110,9 @@ export function loadModel(model: ModelSize): Promise<PoseLandmarker> {
   landmarkers.set(model, p);
   return p;
 }
+
+// Landmarkers that already processed a video (and so need their tracking reset before the next one).
+const usedOnce = new WeakSet<PoseLandmarker>();
 
 // VIDEO mode needs strictly increasing timestamps for the life of a landmarker, across videos.
 let lastTimestamp = 0;
@@ -134,6 +137,50 @@ function once(el: EventTarget, ev: string, timeoutMs = 0): Promise<void> {
   });
 }
 
+/** Rejects with `message` if `p` takes longer than `ms`. */
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: number | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => (timer = window.setTimeout(() => reject(new Error(message)), ms))),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Opens a video so frames can be drawn from it. Phones (iOS Safari in particular) only load metadata
+ * for a video that isn't on the page and never fire 'loadeddata' on their own, so the element is
+ * attached (invisibly), briefly played muted to make it buffer, and every wait has a timeout.
+ */
+async function openVideo(url: string): Promise<HTMLVideoElement> {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.defaultMuted = true;
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('muted', '');
+  video.preload = 'auto';
+  Object.assign(video.style, { position: 'fixed', left: '0', top: '0', width: '2px', height: '2px', opacity: '0', pointerEvents: 'none' });
+  document.body.appendChild(video);
+  video.src = url;
+  video.load();
+  try {
+    await withTimeout(once(video, 'loadedmetadata'), 20000,
+      'Could not open the video. The format may not be supported by this browser (try MP4/H.264).');
+    if (video.readyState < 2) {
+      // Listen first: the event can fire while play() is starting.
+      const loaded = withTimeout(once(video, 'loadeddata'), 5000, '').catch(() => {});
+      await video.play().catch(() => {});
+      video.pause();
+      // Not fatal if it never comes: seeking also forces a frame to decode.
+      if (video.readyState < 2) await loaded;
+    }
+    return video;
+  } catch (e) {
+    video.remove();
+    throw e;
+  }
+}
+
 async function seek(video: HTMLVideoElement, t: number) {
   const p = once(video, 'seeked', 2000);
   video.currentTime = t;
@@ -144,22 +191,28 @@ export interface ExtractOptions {
   fps: number;
   model: ModelSize;
   onProgress?: (done: number, total: number, preview: HTMLCanvasElement, lm: LM[] | null) => void;
+  /** Which step the extraction is waiting on, for the status line. */
+  onStage?: (stage: 'video' | 'model' | 'first-frame') => void;
   signal?: AbortSignal;
 }
 
 /** Steps through the video frame by frame and runs pose estimation on each one. */
 export async function extractPose(url: string, opts: ExtractOptions): Promise<PoseTrack> {
-  const video = document.createElement('video');
-  video.muted = true;
-  video.playsInline = true;
-  video.preload = 'auto';
-  video.src = url;
-  await once(video, 'loadeddata');
+  opts.onStage?.('video');
+  const video = await openVideo(url);
+  const cleanup = () => {
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
+  };
 
   const W = video.videoWidth;
   const H = video.videoHeight;
   const duration = video.duration;
-  if (!W || !H || !isFinite(duration)) throw new Error('Could not read video dimensions/duration');
+  if (!W || !H || !isFinite(duration)) {
+    cleanup();
+    throw new Error('Could not read the video size or length');
+  }
 
   // Detection is done on a downscaled copy; landmarks are normalized so we map back to full res.
   const maxDim = 1280;
@@ -176,13 +229,16 @@ export async function extractPose(url: string, opts: ExtractOptions): Promise<Po
     opts.signal?.addEventListener('abort', fail, { once: true });
   });
   aborted.catch(() => {});
-  const landmarker = await Promise.race([loadModel(opts.model), aborted]);
-  // Reset tracking so the previous video's last pose doesn't seed this one.
-  await landmarker.setOptions({ runningMode: 'VIDEO' });
-  const tsBase = lastTimestamp + 1000;
   const total = Math.max(1, Math.floor(duration * opts.fps));
   const frames: RawFrame[] = [];
   try {
+    opts.onStage?.('model');
+    const landmarker = await Promise.race([loadModel(opts.model), aborted]);
+    // Reset tracking so the previous video's last pose doesn't seed this one.
+    if (usedOnce.has(landmarker)) await landmarker.setOptions({ runningMode: 'VIDEO' });
+    usedOnce.add(landmarker);
+    const tsBase = lastTimestamp + 1000;
+    opts.onStage?.('first-frame');
     for (let i = 0; i < total; i++) {
       if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const t = i / opts.fps;
@@ -201,8 +257,7 @@ export async function extractPose(url: string, opts: ExtractOptions): Promise<Po
     }
   } finally {
     // The landmarker stays loaded for the next video.
-    video.removeAttribute('src');
-    video.load();
+    cleanup();
   }
   return { fps: opts.fps, width: W, height: H, duration, frames };
 }

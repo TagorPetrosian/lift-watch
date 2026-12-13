@@ -45,11 +45,20 @@ async function run(file: File) {
   preview.innerHTML = '';
   bar.style.width = '0%';
   abort = new AbortController();
-  // Show model download progress until the first frame is processed.
+  // Until the first frame is done, say which step we're waiting on (and for how long).
+  let stage: 'video' | 'model' | 'first-frame' = 'video';
+  let stageAt = performance.now();
   const showLoad = () => {
     const st = modelStatus(model);
-    label.textContent = modelLabel(model);
-    if (st.state === 'downloading') bar.style.width = `${Math.min(100, (100 * st.loaded) / st.total)}%`;
+    const waited = (performance.now() - stageAt) / 1000;
+    let text =
+      stage === 'video' ? 'Opening video…'
+      : stage === 'model' ? modelLabel(model)
+      : 'Analysing the first frame…';
+    if (stage === 'model' && st.state === 'downloading') bar.style.width = `${Math.min(100, (100 * st.loaded) / st.total)}%`;
+    if (waited > 8 && !(stage === 'model' && st.state === 'downloading')) text += ` (${waited.toFixed(0)} s)`;
+    if (waited > 20 && stage === 'first-frame') text += '. The first frame is slow on some phones while the GPU warms up';
+    label.textContent = text;
   };
   showLoad();
   let loadTimer: number | undefined = window.setInterval(showLoad, 150);
@@ -57,8 +66,14 @@ async function run(file: File) {
   try {
     track = await extractPose(videoUrl, {
       fps, model, signal: abort.signal,
+      onStage(s) {
+        stage = s;
+        stageAt = performance.now();
+        if (s === 'first-frame') t0 = performance.now();
+        showLoad();
+      },
       onProgress(done, total, canvas, lm) {
-        if (loadTimer) { clearInterval(loadTimer); loadTimer = undefined; t0 = performance.now(); }
+        if (loadTimer) { clearInterval(loadTimer); loadTimer = undefined; }
         if (!preview.firstChild) preview.appendChild(canvas);
         if (lm) {
           const ctx = canvas.getContext('2d')!;
