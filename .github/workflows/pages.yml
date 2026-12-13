@@ -30,6 +30,9 @@ jobs:
       - run: npm test
       # The site is served from /<repo-name>/, not the domain root.
       - run: npm run build -- --base=/${{ github.event.repository.name }}/
+        env:
+          # Shown on the start screen, so it's clear which version a phone is running.
+          VITE_BUILD: ${{ github.sha }}
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist

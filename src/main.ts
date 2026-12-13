@@ -9,6 +9,32 @@ function show(name: keyof typeof screens) {
   for (const [k, el] of Object.entries(screens)) el.classList.toggle('hidden', k !== name);
 }
 
+// ---------------- build tag + ?debug log ----------------
+const BUILD = (import.meta.env.VITE_BUILD as string | undefined)?.slice(0, 7) ?? 'dev';
+$('build').textContent = `build ${BUILD}`;
+/** With ?debug in the URL, a log panel shows each step, errors and a heartbeat (it stops if the page freezes). */
+const debugLog: (msg: string) => void = (() => {
+  if (!new URLSearchParams(location.search).has('debug')) return () => {};
+  const el = document.createElement('pre');
+  el.className = 'debug-log';
+  document.body.appendChild(el);
+  const t0 = performance.now();
+  const lines: string[] = [];
+  const hb = document.createElement('div');
+  el.before(hb);
+  hb.className = 'debug-beat';
+  let beats = 0;
+  setInterval(() => (hb.textContent = `heartbeat ${++beats}`), 500);
+  const log = (m: string) => {
+    lines.push(`${((performance.now() - t0) / 1000).toFixed(1)}s ${m}`);
+    el.textContent = lines.slice(-14).join('\n');
+  };
+  log(`build ${BUILD} · ${navigator.userAgent}`);
+  addEventListener('error', (e) => log(`ERROR ${e.message}`));
+  addEventListener('unhandledrejection', (e) => log(`REJECTED ${(e.reason as Error)?.message ?? e.reason}`));
+  return log;
+})();
+
 const video = $<HTMLVideoElement>('video');
 const overlay = $<HTMLCanvasElement>('overlay');
 const chart = $<HTMLCanvasElement>('chart');
@@ -33,6 +59,7 @@ drop.addEventListener('drop', (e) => {
 
 async function run(file: File) {
   fileName = file.name;
+  debugLog(`file ${file.name} · ${file.type || '?'} · ${(file.size / 1e6).toFixed(1)} MB`);
   if (videoUrl) URL.revokeObjectURL(videoUrl);
   videoUrl = URL.createObjectURL(file);
   const fps = Number($<HTMLSelectElement>('opt-fps').value);
@@ -67,13 +94,14 @@ async function run(file: File) {
     track = await extractPose(videoUrl, {
       fps, model, signal: abort.signal,
       onStage(s) {
+        debugLog(`stage ${s} · model ${modelStatus(model).state}`);
         stage = s;
         stageAt = performance.now();
         if (s === 'first-frame') t0 = performance.now();
         showLoad();
       },
       onProgress(done, total, canvas, lm) {
-        if (loadTimer) { clearInterval(loadTimer); loadTimer = undefined; }
+        if (loadTimer) { clearInterval(loadTimer); loadTimer = undefined; debugLog('first frame done'); }
         if (!preview.firstChild) preview.appendChild(canvas);
         if (lm) {
           const ctx = canvas.getContext('2d')!;
@@ -89,6 +117,7 @@ async function run(file: File) {
     reanalyze();
   } catch (e) {
     clearInterval(loadTimer);
+    debugLog(`failed: ${(e as Error).message}`);
     if ((e as Error).name !== 'AbortError') {
       console.error(e);
       alert(`Analysis failed: ${(e as Error).message}`);
