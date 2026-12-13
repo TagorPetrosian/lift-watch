@@ -38,12 +38,13 @@
           </label>
           <label>Pose model
             <select id="opt-model">
-              <option value="heavy" selected>Heavy (most accurate)</option>
-              <option value="full">Full</option>
-              <option value="lite">Lite (fastest)</option>
+              <option value="full" selected>Full (recommended, 9 MB)</option>
+              <option value="heavy">Heavy (most accurate, 31 MB)</option>
+              <option value="lite">Lite (fastest, 6 MB)</option>
             </select>
           </label>
         </div>
+        <p id="model-status" class="hint model-status"></p>
         <p class="hint muted">Lifter height sets the pixel-to-cm scale for distances and bar speed. Snatch and clean &amp; jerk are fast, so use 60 fps if the footage has it. Keep the plates and the floor in frame.</p>
       </div>
     </section>

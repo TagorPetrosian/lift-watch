@@ -36,6 +36,9 @@ h1 span { color: var(--accent); }
 .opts label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
 .opts input, .opts select { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 16px; }
 .hint { font-size: 12px; }
+.model-status { color: var(--muted); min-height: 1.4em; }
+.model-status.ready { color: var(--accent); }
+.model-status.error { color: var(--fail); }
 
 /* processing */
 .proc-preview canvas { width: 100%; max-height: 60vh; object-fit: contain; border-radius: 14px; display: block; background: #000; }

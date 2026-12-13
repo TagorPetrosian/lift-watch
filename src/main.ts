@@ -1,5 +1,5 @@
 import { analyze, repScore, EXERCISES, type Analysis, type ExerciseId } from './analysis';
-import { extractPose, type ModelSize, type PoseTrack } from './pose';
+import { extractPose, loadModel, modelStatus, type ModelSize, type PoseTrack } from './pose';
 import { drawChart, drawOverlay, chartFrameAt, COLORS } from './render';
 import { SOURCES, BASIS_LABEL, type SourceId } from './sources';
 
@@ -43,14 +43,22 @@ async function run(file: File) {
   const bar = $('proc-bar');
   const preview = $('proc-preview');
   preview.innerHTML = '';
-  label.textContent = 'Loading pose model…';
   bar.style.width = '0%';
   abort = new AbortController();
-  const t0 = performance.now();
+  // Show model download progress until the first frame is processed.
+  const showLoad = () => {
+    const st = modelStatus(model);
+    label.textContent = modelLabel(model);
+    if (st.state === 'downloading') bar.style.width = `${Math.min(100, (100 * st.loaded) / st.total)}%`;
+  };
+  showLoad();
+  let loadTimer: number | undefined = window.setInterval(showLoad, 150);
+  let t0 = 0;
   try {
     track = await extractPose(videoUrl, {
       fps, model, signal: abort.signal,
       onProgress(done, total, canvas, lm) {
+        if (loadTimer) { clearInterval(loadTimer); loadTimer = undefined; t0 = performance.now(); }
         if (!preview.firstChild) preview.appendChild(canvas);
         if (lm) {
           const ctx = canvas.getContext('2d')!;
@@ -58,13 +66,14 @@ async function run(file: File) {
           for (const p of lm) if (p.v > 0.5) ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
         }
         bar.style.width = `${(100 * done) / total}%`;
-        const el = (performance.now() - t0) / 1000;
+        const el = Math.max(0.001, (performance.now() - t0) / 1000);
         const eta = (el / done) * (total - done);
         label.textContent = `Tracking pose: frame ${done} / ${total} · ${eta.toFixed(0)} s left`;
       },
     });
     reanalyze();
   } catch (e) {
+    clearInterval(loadTimer);
     if ((e as Error).name !== 'AbortError') {
       console.error(e);
       alert(`Analysis failed: ${(e as Error).message}`);
@@ -142,6 +151,39 @@ cards.addEventListener('scroll', () => {
 
 // Phones get the faster model by default: heavy is slow on a phone CPU/GPU.
 if (phone.matches) $<HTMLSelectElement>('opt-model').value = 'full';
+
+// ---------------- model preloading ----------------
+// Start downloading the chosen model as soon as the page opens, so it's ready (or close) by the
+// time a video is picked. Downloaded models are kept in Cache Storage for later visits.
+const modelSelect = $<HTMLSelectElement>('opt-model');
+const mb = (b: number) => (b / 1e6).toFixed(b < 1e7 ? 1 : 0);
+function modelLabel(m: ModelSize): string {
+  const st = modelStatus(m);
+  switch (st.state) {
+    case 'downloading': return `Downloading pose model: ${mb(st.loaded)} / ${mb(st.total)} MB`;
+    case 'starting': return 'Starting pose model…';
+    case 'ready': return st.fromCache ? 'Pose model ready (saved on this device)' : 'Pose model ready';
+    case 'error': return 'Pose model failed to load: check the connection, it will retry when you pick a video';
+    default: return 'Loading pose model…';
+  }
+}
+let statusTimer = 0;
+function preload() {
+  const m = modelSelect.value as ModelSize;
+  loadModel(m).catch((e) => console.warn('model preload failed', e));
+  clearInterval(statusTimer);
+  const el = $('model-status');
+  const tick = () => {
+    const st = modelStatus(m);
+    el.textContent = modelLabel(m);
+    el.className = `hint model-status ${st.state}`;
+    if (st.state === 'ready' || st.state === 'error') clearInterval(statusTimer);
+  };
+  tick();
+  statusTimer = window.setInterval(tick, 200);
+}
+modelSelect.addEventListener('change', preload);
+preload();
 
 function openViewer() {
   if (!A) return;
