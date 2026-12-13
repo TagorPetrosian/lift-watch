@@ -4,3 +4,4 @@ public/mediapipe
 public/models
 *.mp4
 *.mov
+/tests
