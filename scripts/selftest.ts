@@ -2,6 +2,7 @@
 // used to sanity-check movement detection, phases, metrics, checks and warnings for every movement.
 // Run: npm test
 import { readFileSync } from 'node:fs';
+import * as P from '../src/profiles.ts';
 import { analyze, repScore, validateComposition, type PressId, type Move, type LiftStart, type Finish } from '../src/analysis.ts';
 
 type V = { x: number; h: number }; // metres: x forward (lifter faces +x), h above floor
@@ -298,6 +299,57 @@ for (const [file, want] of Object.entries(REAL)) {
   expect(hands.length === (want.handsPoor ? 1 : 0), want.handsPoor ? 'warns that the hands are hard to see' : 'hands seen');
   const w = [...A.warnings.filter((x) => !/hands/.test(x)), ...A.reps.flatMap((r) => r.warnings)];
   expect(!w.length, `no other warnings ${w.join(' | ')}`);
+}
+
+// ---------------- lifter profiles (localStorage) ----------------
+console.log('\n== profiles');
+{
+  const mem = () => {
+    const m = new Map<string, string>();
+    return { m, kv: { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) } };
+  };
+  const snatch: P.SavedSlots = { slots: [{ mv: 'snatch:squat', st: 'floor' }, { mv: '', st: 'floor' }], repeats: 1 };
+  const cj: P.SavedSlots = { slots: [{ mv: 'clean:squat', st: 'floor' }, { mv: 'jerk:split', st: 'floor' }], repeats: 1 };
+  const key = (c: P.SavedSlots) => JSON.stringify(c);
+
+  const a = mem();
+  a.m.set('liftwatch.composition', JSON.stringify(cj));
+  let s = P.load(a.kv);
+  expect(key(s.guest.last!) === key(cj) && !a.m.has('liftwatch.composition'), 'old remembered composition moves to the guest');
+  expect(s.guest.heightCm === P.DEFAULT_HEIGHT && s.current === null, 'starts as guest with the default height');
+
+  const tagor = P.addLifter(s, '  Tagor ', 178, snatch, 'id-t');
+  P.addLifter(s, 'Anna', 165, null, 'id-a');
+  expect(s.current === 'id-a' && P.active(s).heightCm === 165, 'adding a lifter selects them');
+  expect(tagor.name === 'Tagor', 'name is trimmed');
+  expect(P.addSaved(s, cj, key) && !P.addSaved(s, cj, key), 'saving the same composition twice keeps one');
+  expect(P.active(s).saved.length === 1 && s.guest.saved.length === 0 && tagor.saved.length === 0, 'saved compositions belong to the selected lifter');
+  P.updateLifter(s, 'id-a', 'Anna K', 300);
+  expect(P.currentLifter(s)!.name === 'Anna K', 'rename');
+  expect(P.currentLifter(s)!.heightCm === P.DEFAULT_HEIGHT, 'an impossible height falls back to the default');
+  P.select(s, 'id-t');
+  P.save(a.kv, s);
+
+  s = P.load(a.kv);
+  expect(s.lifters.length === 2 && s.current === 'id-t' && key(P.active(s).last!) === key(snatch), 'lifters, selection and last composition survive a reload');
+  expect(s.lifters[1].saved.length === 1, 'saved compositions survive a reload');
+  P.deleteLifter(s, 'id-t');
+  expect(s.current === null && s.lifters.length === 1, 'deleting the selected lifter falls back to the guest');
+  P.select(s, 'nobody');
+  expect(s.current === null, 'selecting an unknown lifter selects the guest');
+  P.removeSaved(s, 0);
+
+  const b = mem();
+  b.m.set(P.KEY, '{not json');
+  s = P.load(b.kv);
+  expect(s.lifters.length === 0 && s.guest.last === null, 'corrupt storage gives an empty store');
+  b.m.set(P.KEY, JSON.stringify({ v: 1, current: 'x', lifters: [{ id: 'x', name: '' }, { id: 'y', name: 'Y', saved: [{ bad: 1 }, snatch] }], guest: {} }));
+  s = P.load(b.kv);
+  expect(s.lifters.length === 1 && s.current === null && s.lifters[0].saved.length === 1, 'drops invalid lifters and compositions');
+  const blocked = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); }, removeItem: () => { throw new Error('blocked'); } };
+  s = P.load(blocked);
+  P.save(blocked, s);
+  expect(s.lifters.length === 0, 'blocked storage does not throw');
 }
 
 console.log(ok ? '\nALL OK' : '\nSOME CHECKS FAILED');

@@ -8,7 +8,7 @@ Everything runs in your browser on your machine. MediaPipe Pose runs through Web
 
 **Live:** https://tagorpetrosian.github.io/lift-watch/ (deployed by GitHub Actions on every push to `main`).
 
-**Version:** 1.0.0, the first stable release. The start screen shows the version and the build (commit) it is running. Changes are listed in [CHANGELOG.md](CHANGELOG.md). Versions follow [semantic versioning](https://semver.org/): to release, run `npm version <patch|minor|major>`, add the changes to the changelog, and push the commit and its tag (`git push --follow-tags`).
+**Version:** 1.1.0. The start screen shows the version and the build (commit) it is running. Changes are listed in [CHANGELOG.md](CHANGELOG.md). Versions follow [semantic versioning](https://semver.org/): to release, run `npm version <patch|minor|major>`, add the changes to the changelog, and push the commit and its tag (`git push --follow-tags`).
 
 > **Disclaimer:** Lift Watch is for personal, non-commercial, informational and educational use only. It is a training aid that supports a qualified weightlifting coach. It does not replace one. It is not medical, physiotherapy or professional coaching advice. Its measurements, scores and cues are automated estimates from a single video. They can be inaccurate or incomplete, and many limits are the app's own estimates rather than established standards (see [Technique checks and sources](#technique-checks-and-sources)). Have a coach review your technique before you change your training based on its output. Weightlifting carries a risk of injury: consult a medical professional before starting or changing a training programme, and stop if you feel pain. The software is provided "as is", without warranty of any kind (see [LICENSE](LICENSE)). You use it at your own risk, and to the fullest extent permitted by law the authors are not liable for any injury, loss or damage arising from its use or from reliance on its output.
 
@@ -26,7 +26,7 @@ If the model download failed, run `npm run setup` again.
 ## Filming tips
 - Film from the side (90°) with the camera at hip height and held still.
 - The whole body, the feet and the bar at lockout must stay in frame.
-- Enter the lifter's height. It sets the pixel-to-cm scale for distances and speed.
+- Enter the lifter's height. It sets the pixel-to-cm scale for distances and speed. Save lifters (name + height) and favourite compositions on the start screen so you don't re-enter them. They stay in this browser only.
 - For snatch and clean & jerk, keep the floor and the plates in frame. Use 60 fps footage if you have it.
 
 ## How it works

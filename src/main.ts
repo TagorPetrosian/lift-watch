@@ -5,6 +5,7 @@ import {
 import { extractPose, loadModel, modelStatus, type ModelSize, type PoseTrack } from './pose';
 import { drawChart, drawOverlay, chartFrameAt, COLORS } from './render';
 import { SOURCES, BASIS_LABEL, type SourceId } from './sources';
+import * as P from './profiles';
 import { version as VERSION } from '../package.json';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -84,7 +85,6 @@ function toMove(key: string, start: LiftStart): Move | null {
   return null;
 }
 
-const STORE = 'liftwatch.composition';
 const slots: { row: HTMLElement; mv: HTMLSelectElement; st: HTMLSelectElement }[] = [];
 const repeatsSel = $<HTMLSelectElement>('opt-repeats');
 let composition: Composition = { moves: [], repeats: 1 };
@@ -118,15 +118,31 @@ function buildComposer() {
   }
   for (let r = 1; r <= MAX_REPEATS; r++) repeatsSel.add(new Option(r === 1 ? 'Once' : `${r} times`, String(r)));
   repeatsSel.addEventListener('change', onCompose);
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORE) ?? 'null') as { slots: { mv: string; st: string }[]; repeats: number } | null;
-    saved?.slots.forEach((s, k) => {
-      if (!slots[k]) return;
-      slots[k].mv.value = s.mv;
-      slots[k].st.value = s.st;
-    });
-    if (saved) repeatsSel.value = String(saved.repeats);
-  } catch { /* nothing saved, or storage blocked */ }
+  applyBucket();
+}
+
+/** Composer state as stored in a profile. */
+const currentSlots = (): P.SavedSlots =>
+  ({ slots: slots.map((s) => ({ mv: s.mv.value, st: s.st.value })), repeats: Number(repeatsSel.value) || 1 });
+
+/** Stored slots as a composition: the movements up to the first empty slot, as onCompose reads them. */
+function toComposition(c: P.SavedSlots): Composition {
+  const moves: Move[] = [];
+  for (const p of c.slots) {
+    const m = toMove(p.mv, p.st as LiftStart);
+    if (!m) break;
+    moves.push(m);
+  }
+  return { moves, repeats: c.repeats };
+}
+const compKey = (c: P.SavedSlots) => JSON.stringify(toComposition(c));
+
+function applySlots(c: P.SavedSlots | null) {
+  slots.forEach((s, k) => {
+    s.mv.value = c?.slots[k]?.mv ?? '';
+    s.st.value = c?.slots[k]?.st ?? 'floor';
+  });
+  repeatsSel.value = String(c?.repeats ?? 1);
   if (!slots[0].mv.value) slots[0].mv.value = 'snatch:squat';
   onCompose();
 }
@@ -149,10 +165,138 @@ function onCompose() {
   errs.replaceChildren(...composeErrors.map((e) => Object.assign(document.createElement('li'), { textContent: e })));
   drop.classList.toggle('disabled', composeErrors.length > 0);
   fileInput.disabled = composeErrors.length > 0;
-  try {
-    localStorage.setItem(STORE, JSON.stringify({ slots: slots.map((s) => ({ mv: s.mv.value, st: s.st.value })), repeats: composition.repeats }));
-  } catch { /* storage blocked */ }
+  P.active(store).last = currentSlots();
+  P.save(kv, store);
+  renderSaved();
 }
+
+// ---------------- lifters + saved compositions (this device only) ----------------
+const kv: P.KV = (() => {
+  try { return localStorage; } catch { /* blocked: keep it for this visit only */ }
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
+})();
+const store = P.load(kv);
+const heightIn = $<HTMLInputElement>('opt-height');
+const lifterForm = $<HTMLFormElement>('lifter-form');
+let editing: string | null = null; // lifter id being edited; null when adding
+
+function chip(label: string, cls = 'chip'): HTMLButtonElement {
+  return Object.assign(document.createElement('button'), { type: 'button', className: cls, textContent: label });
+}
+
+/** Fills height and composition from the selected lifter (or the guest). */
+function applyBucket() {
+  const b = P.active(store);
+  heightIn.value = String(b.heightCm);
+  applySlots(b.last);
+  renderLifters();
+}
+
+function renderLifters() {
+  const box = $('lifter-chips');
+  const cur = store.current;
+  const chips = store.lifters.map((l) => {
+    const c = chip('', l.id === cur ? 'chip on' : 'chip');
+    const name = Object.assign(document.createElement('span'), { textContent: l.name });
+    const h = Object.assign(document.createElement('small'), { textContent: String(l.heightCm) });
+    c.append(name, h);
+    c.title = l.id === cur ? 'Tap again for no lifter. Right-click or long-press to edit.' : `Select ${l.name}`;
+    if (l.id === cur) {
+      const ed = Object.assign(document.createElement('span'), { className: 'x', textContent: '✎', title: `Edit ${l.name}` });
+      ed.setAttribute('role', 'button');
+      ed.setAttribute('aria-label', `Edit ${l.name}`);
+      ed.addEventListener('click', (e) => { e.stopPropagation(); openLifterForm(l.id); });
+      c.append(ed);
+    }
+    c.addEventListener('click', () => {
+      P.select(store, l.id === cur ? null : l.id);
+      P.save(kv, store);
+      closeLifterForm();
+      applyBucket();
+    });
+    c.addEventListener('contextmenu', (e) => { e.preventDefault(); openLifterForm(l.id); });
+    let press: number | undefined;
+    c.addEventListener('touchstart', () => { press = window.setTimeout(() => openLifterForm(l.id), 600); }, { passive: true });
+    for (const ev of ['touchend', 'touchmove', 'touchcancel']) c.addEventListener(ev, () => clearTimeout(press));
+    return c;
+  });
+  const add = chip(store.lifters.length ? '+ Add' : '+ Save yourself as a lifter', 'chip add');
+  add.addEventListener('click', () => openLifterForm(null));
+  box.replaceChildren(...chips, add);
+}
+
+function openLifterForm(id: string | null) {
+  editing = id;
+  const l = id ? store.lifters.find((x) => x.id === id) : null;
+  $('lifter-form-title').textContent = l ? `Edit ${l.name}` : 'Saves a name and height on this device, with their compositions.';
+  $<HTMLInputElement>('lf-name').value = l?.name ?? '';
+  $<HTMLInputElement>('lf-height').value = String(l?.heightCm ?? (Number(heightIn.value) || P.DEFAULT_HEIGHT));
+  $('lf-delete').classList.toggle('hidden', !l);
+  lifterForm.classList.remove('hidden');
+  $<HTMLInputElement>('lf-name').focus();
+}
+function closeLifterForm() {
+  lifterForm.classList.add('hidden');
+  editing = null;
+}
+lifterForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = $<HTMLInputElement>('lf-name').value.trim();
+  const h = Number($<HTMLInputElement>('lf-height').value);
+  if (!name) return;
+  if (editing) P.updateLifter(store, editing, name, h);
+  else P.addLifter(store, name, h, currentSlots());
+  P.save(kv, store);
+  closeLifterForm();
+  applyBucket();
+});
+$('lf-cancel').addEventListener('click', closeLifterForm);
+$('lf-delete').addEventListener('click', () => {
+  const l = store.lifters.find((x) => x.id === editing);
+  if (!l || !confirm(`Delete ${l.name} and their saved compositions from this device?`)) return;
+  P.deleteLifter(store, l.id);
+  P.save(kv, store);
+  closeLifterForm();
+  applyBucket();
+});
+// Changing the height on the start screen updates the selected lifter (or the guest's remembered height).
+heightIn.addEventListener('change', () => {
+  const h = Number(heightIn.value);
+  if (!(h >= 120 && h <= 230)) return;
+  P.active(store).heightCm = Math.round(h);
+  P.save(kv, store);
+  renderLifters();
+});
+
+function renderSaved() {
+  const b = P.active(store);
+  const now = compKey(currentSlots());
+  const chips = b.saved.map((c, k) => {
+    const el = chip('', compKey(c) === now ? 'chip on' : 'chip');
+    const label = Object.assign(document.createElement('span'), { textContent: compositionTitle(toComposition(c)) });
+    const x = Object.assign(document.createElement('span'), { className: 'x', textContent: '×', title: 'Remove' });
+    x.setAttribute('role', 'button');
+    x.setAttribute('aria-label', `Remove ${label.textContent}`);
+    x.addEventListener('click', (e) => {
+      e.stopPropagation();
+      P.removeSaved(store, k);
+      P.save(kv, store);
+      renderSaved();
+    });
+    el.append(label, x);
+    el.addEventListener('click', () => applySlots(c));
+    return el;
+  });
+  const add = chip('☆ Save this', 'chip add');
+  add.disabled = composeErrors.length > 0 || b.saved.some((c) => compKey(c) === now) || b.saved.length >= P.MAX_SAVED;
+  add.addEventListener('click', () => {
+    if (P.addSaved(store, currentSlots(), compKey)) P.save(kv, store);
+    renderSaved();
+  });
+  $('saved-chips').replaceChildren(...chips, add);
+}
+
 buildComposer();
 
 async function run(file: File) {
@@ -229,7 +373,7 @@ $('proc-cancel').addEventListener('click', () => abort?.abort());
 // The start screen only offers the Olympic lifts; the press analysis stays available through `press`.
 function reanalyze(what: Composition | PressId = composition) {
   if (!track) return;
-  const heightCm = Number($<HTMLInputElement>('opt-height').value) || 175;
+  const heightCm = Number(heightIn.value) || P.DEFAULT_HEIGHT;
   A = analyze(track, typeof what === 'string' ? { heightCm, press: what } : { heightCm, composition: what });
   console.info('analysis', A);
   openViewer();
@@ -436,7 +580,8 @@ function render(force = false) {
   $('clock').textContent = fmtClock(video.currentTime);
   $<HTMLInputElement>('scrub').value = String(Math.round((1000 * video.currentTime) / (a.duration || 1)));
   $('chart-time').textContent = `${a.t[i].toFixed(1)} of ${a.duration.toFixed(0)} s`;
-  $('ex-sub').textContent = rep ? subtitle(a, rep) : 'side view, nothing found';
+  const who = P.currentLifter(store);
+  $('ex-sub').textContent = (who ? `${who.name} · ` : '') + (rep ? subtitle(a, rep) : 'side view, nothing found');
   const warns = [...(rep?.warnings ?? []), ...a.warnings];
   const warnEl = $('warn');
   setHTML(warnEl, warns.map((w) => `<li>${esc(w)}</li>`).join(''));

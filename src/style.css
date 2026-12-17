@@ -44,6 +44,28 @@ h1 span { color: var(--accent); }
 .compose .summary { margin: 10px 0 0; color: var(--accent); font-weight: 600; min-height: 1.4em; }
 .compose .errs { margin: 6px 0 0; padding-left: 18px; color: var(--fail); }
 .compose .errs:empty { display: none; }
+/* Lifter and saved-composition chips */
+.lifters, .saved-comps { display: flex; align-items: flex-start; gap: 10px; }
+.lifters { margin: 18px 0 0; }
+.saved-comps { margin: 0 0 12px; }
+.row-label { flex: 0 0 auto; padding-top: 8px; color: var(--muted); font-size: 12px; min-width: 42px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); font-size: 13px; white-space: nowrap; max-width: 100%; }
+.chip > span { overflow: hidden; text-overflow: ellipsis; }
+.chip small { color: var(--muted); font-family: var(--num); }
+.chip.on { border-color: var(--accent); color: var(--accent); }
+.chip.add { background: transparent; border-style: dashed; color: var(--muted); }
+.chip.add:disabled { opacity: .4; cursor: default; }
+.chip .x { margin-right: -6px; padding: 4px 6px; color: var(--muted); border-radius: 999px; }
+.chip .x:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+.lifter-form { display: grid; grid-template-columns: 1fr 120px; gap: 10px; margin: 10px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.lifter-form p { grid-column: 1 / -1; margin: 0; }
+.lifter-form label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.lifter-form input { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 16px; min-width: 0; }
+.lf-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+.primary { background: var(--accent); color: #062019; border: 0; border-radius: 10px; padding: 8px 16px; font-weight: 700; }
+.danger { color: var(--fail); margin-left: auto; }
+.height-saved { color: var(--accent); }
 .drop strong { font: 700 22px var(--num); color: var(--accent); }
 .touch-only { display: none; }
 @media (hover: none) { .touch-only { display: inline; } .mouse-only { display: none; } }

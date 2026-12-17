@@ -2,6 +2,12 @@
 
 Lift Watch follows [semantic versioning](https://semver.org/). The start screen shows the version and the build (commit) it is running.
 
+## 1.1.0 (2026-12-17)
+
+- **Lifters on this device.** Save a lifter with a name and height. Tapping a lifter fills in their height and their last composition. Tap the selected lifter again to go back to no lifter. Edit or delete with ✎, a right-click or a long-press. Changing Lifter height on the start screen updates the selected lifter. The viewer shows the lifter's name.
+- **Saved compositions.** Keep favourite complexes per lifter with ☆ Save this, apply one with a tap and remove one with ×. This works without a lifter too.
+- Everything stays in the browser's local storage, with no account and nothing uploaded. The last composition remembered by 1.0.0 is kept.
+
 ## 1.0.0 (2026-12-17)
 
 The first stable release.

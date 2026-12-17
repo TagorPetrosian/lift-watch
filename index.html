@@ -13,10 +13,26 @@
       <div class="start-card">
         <h1>Lift<span>Watch</span></h1>
         <p class="muted">Bar path, speed and form checks from a side-view video. Everything runs on this device.</p>
+        <!-- Lifters saved on this device (name + height + their compositions). Filled in by src/main.ts. -->
+        <div class="lifters">
+          <span class="row-label">Lifter</span>
+          <div id="lifter-chips" class="chips"></div>
+        </div>
+        <form id="lifter-form" class="lifter-form hidden" autocomplete="off">
+          <p id="lifter-form-title" class="hint"></p>
+          <label>Name <input id="lf-name" type="text" maxlength="30" required /></label>
+          <label>Height (cm) <input id="lf-height" type="number" min="120" max="230" required /></label>
+          <div class="lf-actions">
+            <button type="submit" class="primary">Save</button>
+            <button type="button" id="lf-cancel" class="ghost">Cancel</button>
+            <button type="button" id="lf-delete" class="ghost danger">Delete</button>
+          </div>
+        </form>
         <!-- What was lifted: up to 3 movements in a row, repeated. Filled in by src/main.ts.
              (push-press and strict-press are still analysed by src/analysis.ts; hidden from the UI for now.) -->
         <fieldset class="compose">
           <legend>What did you lift? <span class="muted">up to 3 movements in a row</span></legend>
+          <div class="saved-comps"><span class="row-label">Saved</span><div id="saved-chips" class="chips"></div></div>
           <div id="compose-slots" class="slots"></div>
           <label class="repeats">Times in a row
             <select id="opt-repeats"></select>
