@@ -232,6 +232,35 @@ export function fillGaps(a: (number | null)[]): number[] {
   return out;
 }
 
+/**
+ * Frames where the pose doesn't fit the lifter's body: the model briefly tracked something else (seen with
+ * the Heavy model: torso and shins at half their length for 1–2 s while the lifter stood still). Seen from
+ * the side, torso + thigh + shin keep their length, apart from slow camera zoom and some shortening of the
+ * thigh in a deep squat (down to ≈ 0.67 of standing). A frame is dropped when that length is below 0.6 or
+ * above 1.6 of its median over the surrounding 6 s, together with its neighbours while they stay off by
+ * more than 20%. Dropped frames are filled from the frames around them.
+ */
+function plausibleFrames(track: PoseTrack, ids: Record<'sh' | 'hip' | 'kn' | 'an', number>): boolean[] {
+  const { frames, fps } = track;
+  const d = (lm: NonNullable<PoseTrack['frames'][number]['lm']>, a: number, b: number) => Math.hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y);
+  const len = frames.map((f) => (f.lm ? d(f.lm, ids.sh, ids.hip) + d(f.lm, ids.hip, ids.kn) + d(f.lm, ids.kn, ids.an) : null));
+  const w = Math.max(1, Math.round(fps * 3));
+  const ratio = len.map((v, i) => {
+    if (v == null) return 1;
+    const ref = len.slice(Math.max(0, i - w), i + w + 1).filter((x): x is number => x != null);
+    return v / Math.max(1, percentile(ref, 50));
+  });
+  const off = (r: number, k: number) => r < 1 / k || r > k;
+  const good = frames.map((f) => f.lm != null);
+  ratio.forEach((r, i) => {
+    if (!off(r, 1.6) || !good[i]) return;
+    good[i] = false;
+    for (let j = i - 1; j >= 0 && good[j] && off(ratio[j], 1.25); j--) good[j] = false;
+    for (let j = i + 1; j < frames.length && off(ratio[j], 1.25); j++) good[j] = false;
+  });
+  return good;
+}
+
 function deriv(a: number[], dt: number): number[] {
   const n = a.length;
   return a.map((_, i) => {
@@ -366,7 +395,12 @@ interface Signals {
   feetGap: number[];
   /** m, hip height when standing tall. */
   standHip: number;
+  /** How sure the pose model is it sees a hand (0–1, best of both wrists, smoothed). The bar is read from the hands. */
+  handVis: number[];
 }
+
+/** Below this hand visibility the bar position is mostly guessed: don't warn about where the bar was. */
+const HANDS_SEEN = 0.4;
 
 type Draft = Omit<Rep, 'index' | 'title' | 'phases' | 'group' | 'slot' | 'warnings' | 'move'> & {
   title?: string; phases?: string[]; warnings?: string[];
@@ -636,17 +670,21 @@ function findDrive(S: Signals, from: number): { f: number; top: number } | null 
   return null;
 }
 
-/** The pull that peaks at `top`: walks back to where the bar was lowest and still before the drive. */
-function findPull(S: Signals, from: number, top: number, start: LiftStart): Pull {
-  let lowest = S.barFloor[top];
-  let k = top;
+/**
+ * The pull whose fast drive passes `f` and peaks at `top`: walks back from `f` to where the bar was lowest and
+ * still. Starting from the drive, not the top, keeps a tracking glitch higher up (hands lost in the turnover,
+ * the bar seeming to drop 50 cm for a frame) from being taken for the start.
+ */
+function findPull(S: Signals, from: number, f: number, top: number, start: LiftStart): Pull {
+  let lowest = S.barFloor[f];
+  let k = f;
   while (k > from && S.barFloor[k - 1] <= lowest + 0.03) {
     k--;
     lowest = Math.min(lowest, S.barFloor[k]);
   }
   const restStart = k;
-  let L = top;
-  for (let j = top; j >= restStart; j--) if (S.barFloor[j] <= lowest + 0.015) { L = j; break; }
+  let L = f;
+  for (let j = f; j >= restStart; j--) if (S.barFloor[j] <= lowest + 0.015) { L = j; break; }
   // Lift-off is the last moment the bar was still before the drive. (With a moving camera a resting bar can
   // seem to creep up a few cm, so its lowest point can come well before the real lift-off.)
   let drive = L;
@@ -946,13 +984,14 @@ const liftTime = (S: Signals, from: number, to: number, hang: boolean): Metric =
 function findLift(S: Signals, m: Extract<Move, { type: 'lift' }>, from: number): Found | null {
   const d = findDrive(S, from);
   if (!d) return null;
-  const p = findPull(S, from, d.top, m.start);
+  const p = findPull(S, from, d.f, d.top, m.start);
   const isSnatch = m.lift === 'snatch';
   const prefix = isSnatch ? '' : 'clean-';
   const name = isSnatch ? 'Pull' : 'Clean';
   const pm = pullMarks(p);
   const warnings: string[] = [];
-  const seen = startMismatch(S, p.L, m.start);
+  const handsSeen = median(S.win(S.handVis, p.L - S.sec(0.15), p.L + S.sec(0.15))) >= HANDS_SEEN;
+  const seen = handsSeen ? startMismatch(S, p.L, m.start) : null;
   if (seen) warnings.push(`Entered from ${START_LABEL[m.start]}, but the bar seems to start from ${START_LABEL[seen]}.`);
 
   if (m.finish === 'pull') {
@@ -971,7 +1010,10 @@ function findLift(S: Signals, m: Extract<Move, { type: 'lift' }>, from: number):
     };
   }
 
-  const C = settleMin(S.hipH, p.E, Math.min(S.n - 1, p.E + S.sec(2)), 0.08);
+  // The hips can still be rising (up on the toes) just after full extension: look for the catch from
+  // their highest point, or the search stops before it starts.
+  const hipTop = argmax(S.hipH, p.E, Math.min(S.n - 1, p.E + S.sec(0.3)));
+  const C = settleMin(S.hipH, hipTop, Math.min(S.n - 1, hipTop + S.sec(2)), 0.08);
   const St = standUp(S, C, Math.min(S.n - 1, C + S.sec(6)));
   // The hip joint marker sits above the hip crease, so in a deep squat it can read level with the knee:
   // the knee angle settles it.
@@ -1307,9 +1349,10 @@ export function analyze(track: PoseTrack, opts: AnalyzeOptions): Analysis {
   const ids = CHAIN[side];
 
   const posSigma = Math.max(0.8, fps * 0.04);
+  const good = plausibleFrames(track, ids);
   const series = (index: number): Pt[] => {
-    const xs = fillGaps(frames.map((f) => (f.lm && f.lm[index].v > 0.1 ? f.lm[index].x : null)));
-    const ys = fillGaps(frames.map((f) => (f.lm && f.lm[index].v > 0.1 ? f.lm[index].y : null)));
+    const xs = fillGaps(frames.map((f, i) => (good[i] && f.lm && f.lm[index].v > 0.1 ? f.lm[index].x : null)));
+    const ys = fillGaps(frames.map((f, i) => (good[i] && f.lm && f.lm[index].v > 0.1 ? f.lm[index].y : null)));
     const sx = gaussSmooth(xs, posSigma), sy = gaussSmooth(ys, posSigma);
     return sx.map((x, i) => ({ x, y: sy[i] }));
   };
@@ -1394,8 +1437,10 @@ export function analyze(track: PoseTrack, opts: AnalyzeOptions): Analysis {
       return aL.map((p, i) => Math.abs(p.x - aR[i].x) / ppm[i]);
     })(),
     standHip: 0,
+    handVis: gaussSmooth(frames.map((f, i) => (good[i] && f.lm ? Math.max(f.lm[CHAIN.L.wr].v, f.lm[CHAIN.R.wr].v) : 0)), Math.max(1, fps * 0.1)),
   };
   S.standHip = percentile(S.hipH, 90);
+  const handsPoor = percentile(S.handVis.filter((_, i) => valid[i]), 50) < HANDS_SEEN;
 
   if (!opts.composition === !opts.press) throw new Error('Give either a composition or a press.');
   let drafts: (Draft & Partial<Pick<Rep, 'group' | 'slot' | 'move'>>)[];
@@ -1405,6 +1450,9 @@ export function analyze(track: PoseTrack, opts: AnalyzeOptions): Analysis {
     const errs = validateComposition(opts.composition);
     if (errs.length) throw new Error(errs.join(' '));
     ({ drafts, warnings } = detectComposition(S, opts.composition));
+    if (handsPoor) {
+      warnings.unshift('The pose model can hardly see the hands in this video, so the bar position is rough. Try another pose model (Full usually tracks the hands best).');
+    }
     title = compositionTitle(opts.composition);
   } else {
     drafts = detectPress(S, opts.press === 'push-press');

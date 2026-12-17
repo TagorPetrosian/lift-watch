@@ -5,6 +5,7 @@ import {
 import { extractPose, loadModel, modelStatus, type ModelSize, type PoseTrack } from './pose';
 import { drawChart, drawOverlay, chartFrameAt, COLORS } from './render';
 import { SOURCES, BASIS_LABEL, type SourceId } from './sources';
+import { version as VERSION } from '../package.json';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const screens = { start: $('start'), processing: $('processing'), viewer: $('viewer') };
@@ -12,9 +13,9 @@ function show(name: keyof typeof screens) {
   for (const [k, el] of Object.entries(screens)) el.classList.toggle('hidden', k !== name);
 }
 
-// ---------------- build tag + ?debug log ----------------
+// ---------------- version + build tag + ?debug log ----------------
 const BUILD = (import.meta.env.VITE_BUILD as string | undefined)?.slice(0, 7) ?? 'dev';
-$('build').textContent = `build ${BUILD}`;
+$('build').textContent = `v${VERSION} · build ${BUILD}`;
 /** With ?debug in the URL, a log panel shows each step, errors and a heartbeat (it stops if the page freezes). */
 const debugLog: (msg: string) => void = (() => {
   if (!new URLSearchParams(location.search).has('debug')) return () => {};
@@ -32,7 +33,7 @@ const debugLog: (msg: string) => void = (() => {
     lines.push(`${((performance.now() - t0) / 1000).toFixed(1)}s ${m}`);
     el.textContent = lines.slice(-14).join('\n');
   };
-  log(`build ${BUILD} · ${navigator.userAgent}`);
+  log(`v${VERSION} · build ${BUILD} · ${navigator.userAgent}`);
   addEventListener('error', (e) => log(`ERROR ${e.message}`));
   addEventListener('unhandledrejection', (e) => log(`REJECTED ${(e.reason as Error)?.message ?? e.reason}`));
   return log;
@@ -244,6 +245,8 @@ if (import.meta.env.DEV) {
       fileName = `${typeof what === 'string' ? what : 'track'}.json`;
       reanalyze(what);
     },
+    /** The pose track of the last video, e.g. to save it as a test case in tests/tracks/. */
+    lastTrack: () => track,
   };
 }
 

@@ -270,9 +270,14 @@ for (const sc of SCENARIOS) {
 }
 
 // Real clips (local only: tests/ is git-ignored). Each file name says what was lifted.
-const REAL: Record<string, { moves: Move[]; repeats: number; titles: string[] }> = {
+// `*-heavy.json` are the same videos tracked with the Heavy pose model, which barely sees the hands there and
+// once loses the lifter for a few frames mid-snatch: they must still give the right lifts, with one
+// "hands" warning instead of wrong ones.
+const REAL: Record<string, { moves: Move[]; repeats: number; titles: string[]; start?: number[]; handsPoor?: boolean }> = {
   'hang-snatch.json': { moves: [L('snatch', 'hip', 'squat')], repeats: 1, titles: ['Hang snatch, from the hip'] },
-  'snatch.json': { moves: [SNATCH], repeats: 2, titles: ['Snatch', 'Snatch'] },
+  'hang-snatch-heavy.json': { moves: [L('snatch', 'hip', 'squat')], repeats: 1, titles: ['Hang snatch, from the hip'], handsPoor: true },
+  'snatch.json': { moves: [SNATCH], repeats: 2, titles: ['Snatch', 'Snatch'], start: [2.67, 8.13] },
+  'snatch-heavy.json': { moves: [SNATCH], repeats: 2, titles: ['Snatch', 'Snatch'], start: [2.67, 8.13], handsPoor: true },
   'clean&jerk.json': { moves: [L('clean', 'floor', 'squat'), { type: 'jerk', style: 'split' }], repeats: 1, titles: ['Clean', 'Split jerk'] },
 };
 const dir = new URL('../tests/tracks/', import.meta.url);
@@ -283,8 +288,16 @@ for (const [file, want] of Object.entries(REAL)) {
   console.log(`\n== real: ${file}`);
   for (const r of A.reps) console.log(`  rep ${r.index + 1} ${r.title} | score ${repScore(r)} | ` + r.phases.map((p) => `${p} ${A.t[r.marks[p]].toFixed(2)}`).join(' · '));
   expect(A.reps.map((r) => r.title).join() === want.titles.join(), `reps: ${want.titles.join(', ')}`);
-  const w = [...A.warnings, ...A.reps.flatMap((r) => r.warnings)];
-  expect(!w.length, `no warnings ${w.join(' | ')}`);
+  want.start?.forEach((s, k) => {
+    const r = A.reps[k];
+    const got = r ? A.t[r.marks['pull 1']] : NaN;
+    expect(Math.abs(got - s) < 0.4, `rep ${k + 1} lift-off ≈ ${s} s (got ${got.toFixed(2)})`);
+    if (r) expect(A.t[r.marks.turnover] - got > 0.5, `rep ${k + 1} phases spread out, not bunched at the turnover`);
+  });
+  const hands = A.warnings.filter((w) => /hands/.test(w));
+  expect(hands.length === (want.handsPoor ? 1 : 0), want.handsPoor ? 'warns that the hands are hard to see' : 'hands seen');
+  const w = [...A.warnings.filter((x) => !/hands/.test(x)), ...A.reps.flatMap((r) => r.warnings)];
+  expect(!w.length, `no other warnings ${w.join(' | ')}`);
 }
 
 console.log(ok ? '\nALL OK' : '\nSOME CHECKS FAILED');

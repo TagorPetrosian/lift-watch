@@ -8,6 +8,8 @@ Everything runs in your browser on your machine. MediaPipe Pose runs through Web
 
 **Live:** https://tagorpetrosian.github.io/lift-watch/ (deployed by GitHub Actions on every push to `main`).
 
+**Version:** 1.0.0, the first stable release. The start screen shows the version and the build (commit) it is running. Changes are listed in [CHANGELOG.md](CHANGELOG.md). Versions follow [semantic versioning](https://semver.org/): to release, run `npm version <patch|minor|major>`, add the changes to the changelog, and push the commit and its tag (`git push --follow-tags`).
+
 > **Disclaimer:** Lift Watch is for personal, non-commercial, informational and educational use only. It is a training aid that supports a qualified weightlifting coach. It does not replace one. It is not medical, physiotherapy or professional coaching advice. Its measurements, scores and cues are automated estimates from a single video. They can be inaccurate or incomplete, and many limits are the app's own estimates rather than established standards (see [Technique checks and sources](#technique-checks-and-sources)). Have a coach review your technique before you change your training based on its output. Weightlifting carries a risk of injury: consult a medical professional before starting or changing a training programme, and stop if you feel pain. The software is provided "as is", without warranty of any kind (see [LICENSE](LICENSE)). You use it at your own risk, and to the fullest extent permitted by law the authors are not liable for any injury, loss or damage arising from its use or from reliance on its output.
 
 ## Run
@@ -88,7 +90,7 @@ Each check is labelled with where its **limit** comes from:
 Where elite reference values exist, they are shown under the rep numbers: Nagao et al. 2019 for peak speed, bar height, drop into the catch and the bar's travel back, and Musser et al. 2014 for the bar shift off the floor.
 
 ## Limitations
-- The bar position is estimated from the hand (wrist and knuckles), not from detecting the barbell itself.
+- The bar position is estimated from the hand (wrist and knuckles), not from detecting the barbell itself. On the test clips the Full model tracks the hands best (wrist visibility ≈ 0.6–0.9). Heavy barely sees them (≈ 0.2) and once tracked something else for ~1.5 s. Lite gets knee and elbow angles badly wrong in a deep squat. When the hands are hard to see the app says so and doesn't warn about where the bar started. Frames whose torso + thigh + shin length is far off the surrounding frames are dropped as tracking errors.
 - "Low back arch" is a proxy: it measures how far the hips move forward of the shoulder–ankle line.
 - Absolute distances depend on the height you enter and on how square to the side the camera is.
 
