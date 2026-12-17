@@ -1,6 +1,6 @@
 # Lift Watch
 
-Local video analysis for the Olympic lifts: **snatch and clean & jerk**. The analysis code also supports push press and strict press, but those are hidden from the exercise menu for now; add their `<option>`s back in `index.html` to show them. Import a side-view video and get bar path, bar speed, joint angles, rep and phase detection, and scored form checks, all overlaid on the video.
+Local video analysis for the Olympic lifts: **snatch and clean & jerk**, and the movements they're trained with. The analysis code also supports push press and strict press, but those aren't on the start screen for now (call `analyze()` with `press`). Enter what you lifted, import a side-view video, and get bar path, bar speed, joint angles, phases and scored form checks, all overlaid on the video.
 
 **Why Olympic lifting?** The app focuses on the snatch and clean & jerk because that's where my own training background is, so those are the lifts I can judge the checks for. Other lifts and sports are very welcome: if you want to improve the existing checks or add new exercises, open an issue or a pull request.
 
@@ -34,30 +34,36 @@ If the model download failed, run `npm run setup` again.
    - Fills gaps and smooths each joint over time (Gaussian smoothing).
    - Estimates the bar position from the wrist and knuckles.
    - Gets the scale from heel-to-nose ≈ 88% of height.
-   - Finds reps from when the bar goes overhead, then runs the detector for the chosen exercise (`detectPress`, `detectSnatch`, `detectCleanJerk`).
-   - Computes metrics and pass/warn/fail checks per rep. Each check's thresholds are next to it in its detector.
-   - Phases per exercise:
+   - **Composition.** On the start screen you enter what you lifted: up to 3 movements done in a row, repeated 1–5 times (e.g. hang snatch pull, hang snatch pull, snatch, twice). The app doesn't guess the lift: it walks through the clip finding each entered movement in order (`detectComposition`), and grades each one as entered.
+     - Snatch family: snatch, power snatch and snatch pull (each from the floor, or a hang below the knee, above the knee or from the hip), and overhead squat.
+     - Clean family: clean, power clean and clean pull (same starts), front squat, dip, split jerk, and push / power jerk (one option). A clean & jerk is entered as Clean → Split jerk.
+     - Validation: snatch and clean movements can't be mixed. A front squat, dip or jerk needs the bar on the shoulders (first, or after a clean, front squat, dip or jerk). An overhead squat needs it overhead (first, or after a snatch or overhead squat).
+   - How each movement is found:
+     - Snatch, clean, pull: the next fast upward drive from below the hips that lifts the bar above standing hip height. A pull has no catch and ends when the bar is back down. The catch is the lowest hip position after full extension (a bounce in the hole is allowed).
+     - Jerk: the bar goes from the rack to above the nose; its dip is the hip drop just before. Split vs push / power: the ankles are at least 25% of height apart in the receive.
+     - Dip: the hips drop at least 6% of height and come back up with the bar in the rack. A drive is allowed as long as the bar doesn't go overhead.
+     - Front / overhead squat: the hips drop near or below knee height and come back up.
+   - **Warnings** (shown under the cue, and as ! on the rep card) when the video doesn't look like the entry: the bar seems to start from a different height, the catch looks like the other one (power vs squat, also using the knee angle, since the hip marker reads high in a deep squat), the jerk looks like the other style, the bar went overhead in a dip, or an entered movement wasn't found.
+   - Computes metrics and pass/warn/fail checks per movement. Each check's thresholds are next to it in its detector.
+   - Phases:
      - Press: dip → press → lockout → lower.
-     - Snatch: pull 1 → pull 2 → turnover → recover → lower.
-     - Clean & jerk: pull 1 → pull 2 → catch → stand → dip → drive → receive → recover → lower.
-     - If a clean & jerk clip starts with the bar already in the rack, only the jerk is analysed.
-   - Variants are detected per rep, with no extra menu items. Each rep gets its own title and phases:
-     - Hang: the bar starts above the floor (below the hips). The rep shows hang → pull 2 → …, with no pull 1 unless the hang starts below the knee. The hang level (below the knee, the knee, mid-thigh, the hip) comes from where the bar is when the upward pull starts.
-     - Power: the hip joint is at least 6 cm above the knee joint at the bottom of the catch, which approximates "hip crease above the top of the knee". Otherwise the rep is a squat catch.
-     - With Clean & jerk selected, a rep can be a clean & jerk, a clean only (pull 1 → pull 2 → catch → stand → lower) or a jerk only.
-     - Grading follows the variant:
-       - Hang starts skip the floor-only checks (bar over the balls of the feet, arms vertical, bar moving toward you). They are graded on the hang position instead: shoulders over the bar, balance over the feet, and arms long until full extension.
-       - Power catches add "sit into the catch" (no stiff-legged landing) and, for the snatch, "torso upright in the catch". Catch depth itself is never failed, because it is what makes the lift a power lift.
-       - Elite reference numbers (bar height, drop, bar shift) come from competition snatches, so they are shown only for floor squat snatches.
-       - The motionless finish is at most a warning. It is skipped when the clip doesn't show the lifter standing.
+     - Snatch: (hang →) pull 1 → pull 2 → turnover → recover → lower. Clean: … → catch → stand → lower. Pull: … → lower. A hang above the knee has no pull 1.
+     - Jerk: dip → drive → receive → recover → lower. Dip: dip → up. Squats: down → up.
+     - No lower phase when the bar stays where the next movement needs it (clean → jerk, snatch → overhead squat).
+   - Grading follows the entry:
+     - Hang starts skip the floor-only checks (bar over the balls of the feet, arms vertical, bar moving toward you). They are graded on the hang position instead: shoulders over the bar, balance over the feet, and arms long until full extension.
+     - Pulls get the arms-long check from any start, and no catch checks.
+     - Power catches add "sit into the catch" (no stiff-legged landing) and, for the snatch, "torso upright in the catch".
+     - Elite reference numbers (bar height, drop, bar shift) come from competition snatches, so they are shown only for floor squat snatches.
+     - The motionless finish is at most a warning, and only checked when the bar is lowered at the end.
    - Handheld footage: the floor line and the scale are measured per frame, from the feet and from torso, thigh and shin lengths. That way detection survives a phone that follows the lifter or zooms. Horizontal checks (bar path, balance) are still most reliable from a tripod, side-on, at hip height.
    - `npm test` also runs any pose tracks saved in `tests/tracks/` (git-ignored, for your own clips).
    - The phase markers come from bar height, hip height and hip/knee extension:
      - Lift-off: last frame where the bar is at its lowest point.
      - Knee pass: bar rises above the knee.
      - Full extension: hip plus knee angle peaks.
-     - Catch: lowest hip position.
-     - Standing: hips back near standing height.
+     - Catch: lowest hip position after full extension (not tied to the bar reading overhead: the hand marker is unreliable in a deep overhead squat).
+     - Standing: hips three quarters of the way back up to standing height.
 3. **Render** ([src/render.ts](src/render.ts), [src/main.ts](src/main.ts)): draws the overlay and the dashboard in sync with playback. A check shows "waiting" until its phase has happened.
 
 Keys: `Space` play/pause, `←/→` step one frame. Click the chart to seek, or click a rep card or phase tab to jump to it. You can export per-rep JSON or per-frame CSV.
@@ -87,6 +93,9 @@ Where elite reference values exist, they are shown under the rep numbers: Nagao 
 - Absolute distances depend on the height you enter and on how square to the side the camera is.
 
 ## TODO
+- [ ] Check the clean & jerk test clip (`tests/videos/clean&jerk.MOV`): is there an extra dip at about 6 s, between standing up from the clean and the jerk? The hips drop about 16 cm there with the bar in the rack. If it is a dip, change the real-clip test in `scripts/selftest.ts` from Clean → Split jerk to Clean → Dip → Split jerk.
+- [ ] Add more test clips, one per movement and complex: hang snatch from below the knee, from above the knee and from the hip; power snatch and power clean; snatch and clean pulls; front squat; overhead squat; dip; push / power jerk; and complexes such as hang snatch pull + hang snatch pull + snatch. Save each pose track to `tests/tracks/` and add it to `REAL` in `scripts/selftest.ts`.
+- [ ] More variations: to be provided later.
 - [ ] After testing, delete `public/dev-tracks/`. It holds local copies of personal test videos and pose tracks, used only by the dev server. It is not in git, but `npm run build` copies it into `dist/`. The originals stay in `tests/videos/` and `tests/tracks/`.
 - [ ] Hosting: GitHub Pages' free tier has a soft limit of about 100 GB of traffic a month, roughly 4,000 first-time visitors at about 25 MB each. Before real traffic, either serve the model and WASM files from public CDNs or move to Cloudflare Pages (no bandwidth cap, 25 MB file limit).
 - [ ] Domain: to drop the account name from the address, buy a custom domain or use a GitHub organisation, e.g. `liftwatch.github.io`. A custom domain also means building with `--base=/` instead of `--base=/lift-watch/`.

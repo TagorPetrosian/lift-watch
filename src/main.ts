@@ -1,4 +1,7 @@
-import { analyze, repScore, EXERCISES, HANG_LABEL, type Analysis, type ExerciseId } from './analysis';
+import {
+  analyze, repScore, validateComposition, compositionTitle, START_LABEL, MAX_MOVES, MAX_REPEATS,
+  type Analysis, type PressId, type Composition, type Move, type LiftStart, type Finish,
+} from './analysis';
 import { extractPose, loadModel, modelStatus, type ModelSize, type PoseTrack } from './pose';
 import { drawChart, drawOverlay, chartFrameAt, COLORS } from './render';
 import { SOURCES, BASIS_LABEL, type SourceId } from './sources';
@@ -57,7 +60,102 @@ drop.addEventListener('drop', (e) => {
   if (f) run(f);
 });
 
+// ---------------- composition ----------------
+// The lifter says what they lifted; the analysis follows that instead of guessing.
+const MOVE_CHOICES: { group: string; items: [key: string, label: string][] }[] = [
+  { group: 'Snatch', items: [['snatch:squat', 'Snatch'], ['snatch:power', 'Power snatch'], ['snatch:pull', 'Snatch pull'], ['ohs', 'Overhead squat']] },
+  {
+    group: 'Clean & jerk',
+    items: [['clean:squat', 'Clean'], ['clean:power', 'Power clean'], ['clean:pull', 'Clean pull'], ['fs', 'Front squat'],
+      ['dip', 'Dip'], ['jerk:split', 'Split jerk'], ['jerk:push', 'Push / power jerk']],
+  },
+];
+const START_CHOICES: [LiftStart, string][] = [
+  ['floor', 'From the floor'], ['below-knee', 'Hang, below the knee'], ['above-knee', 'Hang, above the knee'], ['hip', 'Hang, from the hip'],
+];
+function toMove(key: string, start: LiftStart): Move | null {
+  const [a, b] = key.split(':');
+  if (a === 'snatch' || a === 'clean') return { type: 'lift', lift: a, start, finish: b as Finish };
+  if (a === 'jerk') return { type: 'jerk', style: b as 'split' | 'push' };
+  if (a === 'ohs') return { type: 'overhead-squat' };
+  if (a === 'fs') return { type: 'front-squat' };
+  if (a === 'dip') return { type: 'dip' };
+  return null;
+}
+
+const STORE = 'liftwatch.composition';
+const slots: { row: HTMLElement; mv: HTMLSelectElement; st: HTMLSelectElement }[] = [];
+const repeatsSel = $<HTMLSelectElement>('opt-repeats');
+let composition: Composition = { moves: [], repeats: 1 };
+let composeErrors: string[] = [];
+
+function buildComposer() {
+  const box = $('compose-slots');
+  for (let k = 0; k < MAX_MOVES; k++) {
+    const row = document.createElement('div');
+    row.className = 'slot';
+    const num = document.createElement('span');
+    num.className = 'n';
+    num.textContent = String(k + 1);
+    const mv = document.createElement('select');
+    mv.setAttribute('aria-label', `Movement ${k + 1}`);
+    if (k > 0) mv.add(new Option(k === 1 ? '+ add a movement' : '+ add a third movement', ''));
+    for (const g of MOVE_CHOICES) {
+      const og = document.createElement('optgroup');
+      og.label = g.group;
+      for (const [key, label] of g.items) og.appendChild(new Option(label, key));
+      mv.appendChild(og);
+    }
+    const st = document.createElement('select');
+    st.setAttribute('aria-label', `Movement ${k + 1} start`);
+    for (const [key, label] of START_CHOICES) st.add(new Option(label, key));
+    row.append(num, mv, st);
+    box.appendChild(row);
+    mv.addEventListener('change', onCompose);
+    st.addEventListener('change', onCompose);
+    slots.push({ row, mv, st });
+  }
+  for (let r = 1; r <= MAX_REPEATS; r++) repeatsSel.add(new Option(r === 1 ? 'Once' : `${r} times`, String(r)));
+  repeatsSel.addEventListener('change', onCompose);
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE) ?? 'null') as { slots: { mv: string; st: string }[]; repeats: number } | null;
+    saved?.slots.forEach((s, k) => {
+      if (!slots[k]) return;
+      slots[k].mv.value = s.mv;
+      slots[k].st.value = s.st;
+    });
+    if (saved) repeatsSel.value = String(saved.repeats);
+  } catch { /* nothing saved, or storage blocked */ }
+  if (!slots[0].mv.value) slots[0].mv.value = 'snatch:squat';
+  onCompose();
+}
+
+function onCompose() {
+  // A movement slot shows once the one before it is filled; the start only applies to snatches and cleans.
+  let open = true;
+  const moves: Move[] = [];
+  for (const s of slots) {
+    s.row.classList.toggle('hidden', !open);
+    const m: Move | null = open ? toMove(s.mv.value, s.st.value as LiftStart) : null;
+    s.st.classList.toggle('hidden', m?.type !== 'lift');
+    if (m) moves.push(m);
+    open = open && !!m;
+  }
+  composition = { moves, repeats: Number(repeatsSel.value) || 1 };
+  composeErrors = validateComposition(composition);
+  $('compose-summary').textContent = composeErrors.length ? '' : compositionTitle(composition);
+  const errs = $('compose-err');
+  errs.replaceChildren(...composeErrors.map((e) => Object.assign(document.createElement('li'), { textContent: e })));
+  drop.classList.toggle('disabled', composeErrors.length > 0);
+  fileInput.disabled = composeErrors.length > 0;
+  try {
+    localStorage.setItem(STORE, JSON.stringify({ slots: slots.map((s) => ({ mv: s.mv.value, st: s.st.value })), repeats: composition.repeats }));
+  } catch { /* storage blocked */ }
+}
+buildComposer();
+
 async function run(file: File) {
+  if (composeErrors.length) return;
   fileName = file.name;
   debugLog(`file ${file.name} · ${file.type || '?'} · ${(file.size / 1e6).toFixed(1)} MB`);
   if (videoUrl) URL.revokeObjectURL(videoUrl);
@@ -127,23 +225,24 @@ async function run(file: File) {
 }
 $('proc-cancel').addEventListener('click', () => abort?.abort());
 
-// The dropdown only offers the Olympic lifts; the press analysis stays available through `exercise`.
-function reanalyze(exercise = $<HTMLSelectElement>('opt-ex').value as ExerciseId) {
+// The start screen only offers the Olympic lifts; the press analysis stays available through `press`.
+function reanalyze(what: Composition | PressId = composition) {
   if (!track) return;
   const heightCm = Number($<HTMLInputElement>('opt-height').value) || 175;
-  A = analyze(track, { heightCm, exercise });
+  A = analyze(track, typeof what === 'string' ? { heightCm, press: what } : { heightCm, composition: what });
   console.info('analysis', A);
   openViewer();
 }
 
-// Dev only: open the viewer on a saved pose track without re-running the pose model,
-// e.g. __liftwatch.loadTrack(await (await fetch('/dev-tracks/snatch.json')).json(), 'snatch').
+// Dev only: open the viewer on a saved pose track without re-running the pose model, analysed with the
+// composition on the start screen (or a press), e.g.
+// __liftwatch.loadTrack(await (await fetch('/dev-tracks/s0.json')).json()).
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__liftwatch = {
-    loadTrack(t: PoseTrack, exercise?: ExerciseId) {
+    loadTrack(t: PoseTrack, what?: Composition | PressId) {
       track = t;
-      fileName = `${exercise ?? 'track'}.json`;
-      reanalyze(exercise);
+      fileName = `${typeof what === 'string' ? what : 'track'}.json`;
+      reanalyze(what);
     },
   };
 }
@@ -254,12 +353,12 @@ function buildPhaseTabs(ri: number) {
   if (ri === tabsRep) return;
   tabsRep = ri;
   const rep = A!.reps[ri];
-  // "Hang power snatch, from mid-thigh": the hang level goes in the line below (see render).
-  $('ex-title').textContent = (rep?.title ?? EXERCISES[A!.exercise].title).split(', ')[0];
+  // "Hang power snatch, from above the knee": the hang level goes in the line below (see render).
+  $('ex-title').textContent = rep ? rep.title.split(', ')[0] : A!.title;
   const box = $('phases');
   box.innerHTML = '';
   lastPhase = undefined;
-  for (const p of rep?.phases ?? EXERCISES[A!.exercise].phases.filter((x) => x !== 'hang')) {
+  for (const p of rep?.phases ?? []) {
     const b = document.createElement('button');
     b.dataset.p = p;
     b.textContent = p;
@@ -280,16 +379,20 @@ function buildRepCards() {
   const reps = A!.reps;
   box.style.gridTemplateColumns = `repeat(${Math.max(3, Math.min(reps.length, 5))}, 1fr)`;
   if (!reps.length) {
-    box.innerHTML = `<div class="muted" style="grid-column:1/-1">No reps detected: ${
-      EXERCISES[A!.exercise].kind === 'oly'
-        ? 'the bar has to go from the floor or the hang to the shoulders or overhead, filmed from the side.'
-        : 'the bar has to go from the shoulders to overhead.'
+    box.innerHTML = `<div class="muted" style="grid-column:1/-1">${
+      A!.kind === 'oly'
+        ? 'None of the movements you entered were found. Check the composition matches the video, filmed from the side with the whole body in frame.'
+        : 'No reps detected: the bar has to go from the shoulders to overhead.'
     }</div>`;
   }
+  // In a composition of several movements, "2.3" is the 3rd movement of the 2nd time through.
+  const multi = (A!.composition?.moves.length ?? 1) > 1;
   reps.forEach((r, k) => {
     const b = document.createElement('button');
     b.className = 'rep';
-    b.innerHTML = `<div class="rt"><span>rep ${k + 1}</span><span class="rs">–</span></div><div class="ticks">${r.checks.map(() => '<i></i>').join('')}</div>`;
+    b.title = r.title + (r.warnings.length ? `\n⚠ ${r.warnings.join('\n⚠ ')}` : '');
+    const name = multi ? `${r.group + 1}.${r.slot + 1}` : `rep ${k + 1}`;
+    b.innerHTML = `<div class="rt"><span>${name}${r.warnings.length ? ' <b class="rw">!</b>' : ''}</span><span class="rs">–</span></div><div class="ticks">${r.checks.map(() => '<i></i>').join('')}</div>`;
     b.addEventListener('click', () => seekFrame(r.start));
     box.appendChild(b);
   });
@@ -330,9 +433,11 @@ function render(force = false) {
   $('clock').textContent = fmtClock(video.currentTime);
   $<HTMLInputElement>('scrub').value = String(Math.round((1000 * video.currentTime) / (a.duration || 1)));
   $('chart-time').textContent = `${a.t[i].toFixed(1)} of ${a.duration.toFixed(0)} s`;
-  $('ex-sub').textContent = rep
-    ? `${rep.variant.hang ? `from ${HANG_LABEL[rep.variant.hang]} · ` : ''}side view, rep ${ri + 1} of ${a.reps.length}`
-    : 'side view, no reps detected';
+  $('ex-sub').textContent = rep ? subtitle(a, rep) : 'side view, nothing found';
+  const warns = [...(rep?.warnings ?? []), ...a.warnings];
+  const warnEl = $('warn');
+  setHTML(warnEl, warns.map((w) => `<li>${esc(w)}</li>`).join(''));
+  warnEl.classList.toggle('hidden', !warns.length);
 
   const sc = rep ? repScore(rep, i) : null;
   $('score').textContent = sc == null ? '–' : String(sc);
@@ -385,7 +490,7 @@ function render(force = false) {
   const sign = (v: number) => (v >= 0 ? '+' : '');
   const barMid: [string, string, string] = ['accent', a.barFwd[i] < 0 ? 'Bar behind midfoot' : 'Bar in front of midfoot', `${Math.abs(a.barFwd[i] * 100).toFixed(0)} cm`];
   const live: [string, string, string][] =
-    EXERCISES[a.exercise].kind === 'press'
+    a.kind === 'press'
       ? [
           ['1', 'Elbow', `${a.elbow[i].toFixed(0)}°`],
           ['2', torso < 0 ? 'Torso back' : 'Torso forward', `${Math.abs(torso).toFixed(0)}°`],
@@ -445,6 +550,15 @@ function render(force = false) {
   }
 }
 const rank = (c: { status: string }) => ({ fail: 0, warn: 1, pass: 2 })[c.status as 'pass'] ?? 3;
+
+/** "from above the knee · rep 2 of 3, movement 1 of 2" */
+function subtitle(a: Analysis, rep: Analysis['reps'][number]): string {
+  const m = rep.move;
+  const from = m?.type === 'lift' && m.start !== 'floor' ? `from ${START_LABEL[m.start]} · ` : '';
+  const c = a.composition;
+  if (!c || c.moves.length === 1) return `${from}rep ${rep.index + 1} of ${a.reps.length}`;
+  return `${from}${c.repeats > 1 ? `rep ${rep.group + 1} of ${c.repeats}, ` : ''}movement ${rep.slot + 1} of ${c.moves.length}`;
+}
 
 // Only touch the DOM when the markup changed, so links and taps keep working during playback.
 const lastHTML = new WeakMap<HTMLElement, string>();
@@ -555,9 +669,9 @@ const base = () => fileName.replace(/\.[^.]+$/, '') || 'lift';
 $('export-json').addEventListener('click', () => {
   if (!A) return;
   const out = {
-    file: fileName, exercise: A.exercise, fps: A.fps, side: A.side, pxPerM: A.pxPerM,
+    file: fileName, lift: A.title, composition: A.composition, warnings: A.warnings, fps: A.fps, side: A.side, pxPerM: A.pxPerM,
     reps: A.reps.map((r) => ({
-      rep: r.index + 1, lift: r.title, variant: r.variant, score: repScore(r),
+      rep: r.index + 1, lift: r.title, move: r.move, repeat: r.group + 1, movement: r.slot + 1, warnings: r.warnings, score: repScore(r),
       start: A!.t[r.start], end: A!.t[r.end],
       phases: Object.fromEntries(r.phases.map((p) => [p, A!.t[r.marks[p]]])),
       metrics: Object.fromEntries(r.metrics.map((m) => [m.id, { label: m.label, value: +m.value.toFixed(3), display: m.display }])),

@@ -29,6 +29,21 @@ h1 { font: 800 44px/1 var(--num); letter-spacing: -0.5px; margin: 0 0 8px; }
 h1 span { color: var(--accent); }
 .drop { display: grid; gap: 6px; place-items: center; text-align: center; margin: 24px 0; padding: 44px 24px; border: 1.5px dashed rgba(52, 227, 176, 0.45); border-radius: 18px; background: var(--surface); cursor: pointer; transition: background .15s; }
 .drop:hover, .drop.over { background: rgba(52, 227, 176, 0.06); }
+.drop.disabled { opacity: .4; cursor: not-allowed; pointer-events: none; }
+
+/* composition */
+.compose { margin: 24px 0 0; padding: 14px 14px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.compose legend { padding: 0 6px; font-weight: 700; }
+.compose legend .muted { font-weight: 400; font-size: 12px; margin-left: 4px; }
+.slots { display: grid; gap: 8px; }
+.slot { display: grid; grid-template-columns: 22px 1fr 1fr; gap: 8px; align-items: center; }
+.slot .n { width: 22px; height: 22px; border-radius: 7px; background: var(--surface-2); color: var(--muted); font: 800 12px/22px var(--num); text-align: center; }
+.compose select { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 16px; min-width: 0; }
+.slot select.hidden { display: block !important; visibility: hidden; }
+.repeats { display: flex; align-items: center; gap: 10px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+.compose .summary { margin: 10px 0 0; color: var(--accent); font-weight: 600; min-height: 1.4em; }
+.compose .errs { margin: 6px 0 0; padding-left: 18px; color: var(--fail); }
+.compose .errs:empty { display: none; }
 .drop strong { font: 700 22px var(--num); color: var(--accent); }
 .touch-only { display: none; }
 @media (hover: none) { .touch-only { display: inline; } .mouse-only { display: none; } }
@@ -88,6 +103,10 @@ h1 span { color: var(--accent); }
 .cue.warn { background: rgba(255, 194, 61, 0.13); color: var(--warn); border-color: var(--warn); }
 .cue.fail { background: rgba(255, 84, 104, 0.14); color: var(--fail); border-color: var(--fail); }
 .cue.idle { background: var(--surface-2); color: var(--muted); border-color: var(--line); }
+
+.warn-note { list-style: none; margin: 8px 0 0; padding: 7px 12px; border-radius: 12px; background: rgba(255, 194, 61, 0.1); color: var(--warn); font-size: 12px; border-left: 4px solid var(--warn); }
+.warn-note li::before { content: '⚠ '; }
+.rep .rw { color: var(--warn); }
 
 .card-nav { display: none; }
 
@@ -162,6 +181,10 @@ h1 span { color: var(--accent); }
   h1 { font-size: 36px; }
   .drop { margin: 18px 0; padding: 32px 16px; }
   .opts { grid-template-columns: 1fr; }
+  .compose { margin-top: 18px; padding: 12px 10px 8px; }
+  .slot { grid-template-columns: 22px 1fr; }
+  .slot select + select { grid-column: 2; }
+  .slot select.hidden { display: none !important; }
 
   #viewer { flex-direction: column; gap: 0; padding: 0; overflow: hidden; }
   .stage { flex: 0 0 auto; background: #000; padding-top: env(safe-area-inset-top); }

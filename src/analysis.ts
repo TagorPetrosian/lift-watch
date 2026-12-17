@@ -5,26 +5,85 @@ import type { Basis, SourceId } from './sources';
 
 export type Pt = { x: number; y: number };
 export type Status = 'pass' | 'warn' | 'fail';
-export type ExerciseId = 'push-press' | 'strict-press' | 'snatch' | 'clean-jerk';
+/** Presses are still analysed on their own; the Olympic lifts are analysed from a composition. */
+export type PressId = 'push-press' | 'strict-press';
 
-export interface ExerciseDef {
+export interface PressDef {
   title: string;
   /** Phase names in order. Each rep marks the frame where each phase starts. */
   phases: string[];
-  /** press: bar measured vs shoulder; oly: lift from the floor, bar measured vs floor. */
-  kind: 'press' | 'oly';
 }
 
-export const EXERCISES: Record<ExerciseId, ExerciseDef> = {
-  'push-press': { title: 'Push press', phases: ['dip', 'press', 'lockout', 'lower'], kind: 'press' },
-  'strict-press': { title: 'Strict press', phases: ['set', 'press', 'lockout', 'lower'], kind: 'press' },
-  snatch: { title: 'Snatch', phases: ['hang', 'pull 1', 'pull 2', 'turnover', 'recover', 'lower'], kind: 'oly' },
-  'clean-jerk': {
-    title: 'Clean & jerk',
-    phases: ['hang', 'pull 1', 'pull 2', 'catch', 'stand', 'dip', 'drive', 'receive', 'recover', 'lower'],
-    kind: 'oly',
-  },
+export const PRESSES: Record<PressId, PressDef> = {
+  'push-press': { title: 'Push press', phases: ['dip', 'press', 'lockout', 'lower'] },
+  'strict-press': { title: 'Strict press', phases: ['set', 'press', 'lockout', 'lower'] },
 };
+
+// ---------- compositions ----------
+/** Where a hang lift starts: the bar position when the upward drive begins. */
+export type HangLevel = 'below-knee' | 'above-knee' | 'hip';
+export type LiftStart = 'floor' | HangLevel;
+export type Finish = 'squat' | 'power' | 'pull';
+export type Move =
+  | { type: 'lift'; lift: 'snatch' | 'clean'; start: LiftStart; finish: Finish }
+  | { type: 'overhead-squat' }
+  | { type: 'front-squat' }
+  | { type: 'dip' }
+  | { type: 'jerk'; style: 'split' | 'push' };
+/** One to three movements done in a row without dropping the bar, repeated `repeats` times. */
+export interface Composition { moves: Move[]; repeats: number }
+
+export const START_LABEL: Record<LiftStart, string> = {
+  floor: 'the floor', 'below-knee': 'below the knee', 'above-knee': 'above the knee', hip: 'the hip',
+};
+export const MAX_MOVES = 3;
+export const MAX_REPEATS = 5;
+
+export function moveFamily(m: Move): 'snatch' | 'clean' {
+  if (m.type === 'lift') return m.lift;
+  return m.type === 'overhead-squat' ? 'snatch' : 'clean';
+}
+
+export function moveTitle(m: Move): string {
+  switch (m.type) {
+    case 'overhead-squat': return 'Overhead squat';
+    case 'front-squat': return 'Front squat';
+    case 'dip': return 'Dip';
+    case 'jerk': return m.style === 'split' ? 'Split jerk' : 'Push / power jerk';
+    case 'lift': {
+      const hang = m.start !== 'floor';
+      const words = [hang ? 'hang' : '', m.finish === 'power' ? 'power' : '', m.lift, m.finish === 'pull' ? 'pull' : ''].filter(Boolean).join(' ');
+      return words[0].toUpperCase() + words.slice(1) + (hang ? `, from ${START_LABEL[m.start]}` : '');
+    }
+  }
+}
+
+const endsInRack = (m: Move) => (m.type === 'lift' && m.lift === 'clean' && m.finish !== 'pull') || m.type === 'front-squat' || m.type === 'dip';
+const endsOverhead = (m: Move) => (m.type === 'lift' && m.lift === 'snatch' && m.finish !== 'pull') || m.type === 'overhead-squat' || m.type === 'jerk';
+const needsRack = (m: Move) => m.type === 'front-squat' || m.type === 'dip' || m.type === 'jerk';
+
+/** Problems that make a composition impossible. Empty when it is fine. */
+export function validateComposition(c: Composition): string[] {
+  const errs: string[] = [];
+  if (!c.moves.length) errs.push('Add at least one movement.');
+  if (c.moves.length > MAX_MOVES) errs.push(`A composition has at most ${MAX_MOVES} movements.`);
+  if (!(c.repeats >= 1 && c.repeats <= MAX_REPEATS)) errs.push(`Repeat the composition 1 to ${MAX_REPEATS} times.`);
+  if (new Set(c.moves.map(moveFamily)).size > 1) {
+    errs.push('Snatch and clean movements can’t be in the same composition: the grip is different.');
+    return errs;
+  }
+  c.moves.forEach((m, k) => {
+    const prev = c.moves[k - 1];
+    if (!prev) return;
+    if (needsRack(m) && !(endsInRack(prev) || prev.type === 'jerk')) {
+      errs.push(`${moveTitle(m)} needs the bar on the shoulders: put it first, or after a clean, front squat, dip or jerk.`);
+    }
+    if (m.type === 'overhead-squat' && !endsOverhead(prev)) {
+      errs.push('Overhead squat needs the bar overhead: put it first, or after a snatch or another overhead squat.');
+    }
+  });
+  return errs;
+}
 
 // MediaPipe Pose landmark indices for each side of the body.
 const CHAIN = {
@@ -69,25 +128,17 @@ export interface Metric {
   refSource?: SourceId;
 }
 
-/** Where a hang lift starts, from the bar position when the upward pull begins. */
-export type HangLevel = 'below-knee' | 'knee' | 'mid-thigh' | 'high';
-export const HANG_LABEL: Record<HangLevel, string> = {
-  'below-knee': 'below the knee', knee: 'the knee', 'mid-thigh': 'mid-thigh', high: 'the hip',
-};
-
-export interface Variant {
-  /** Lift parts found in this rep (Olympic lifts only). */
-  parts?: ('snatch' | 'clean' | 'jerk')[];
-  start?: 'floor' | 'hang';
-  hang?: HangLevel;
-  catch?: 'power' | 'squat';
-}
-
 export interface Rep {
   index: number;
-  /** What was lifted, e.g. "Hang power snatch, from mid-thigh". */
+  /** What was lifted, e.g. "Hang power snatch, from above the knee". */
   title: string;
-  variant: Variant;
+  /** The movement as entered in the composition (Olympic lifts only). */
+  move?: Move;
+  /** Which repeat of the composition (from 0) and which movement in it. */
+  group: number;
+  slot: number;
+  /** Where the video doesn't look like what was entered. */
+  warnings: string[];
   /** Phases this rep went through, in order. */
   phases: string[];
   start: number;
@@ -102,7 +153,12 @@ export interface Rep {
 }
 
 export interface Analysis {
-  exercise: ExerciseId;
+  kind: 'press' | 'oly';
+  /** The exercise or the composition, in words. */
+  title: string;
+  composition?: Composition;
+  /** Problems with the clip as a whole, e.g. an entered movement that wasn't found. */
+  warnings: string[];
   fps: number;
   n: number;
   duration: number;
@@ -304,9 +360,17 @@ interface Signals {
   barNeck: number[]; // m, bar vs ear (+ = bar in front of the ear)
   footOut: number[]; // m, how far the bar is outside the heel-to-toe span (0 = over the foot)
   hipFwd: number[];
+  /** m, bar above the nose (+). The shoulder marker rides up with the arms overhead; the nose doesn't. */
+  barNose: number[];
+  /** m, horizontal distance between the two ankles (large in a split). */
+  feetGap: number[];
+  /** m, hip height when standing tall. */
+  standHip: number;
 }
 
-type Draft = Omit<Rep, 'index' | 'title' | 'phases' | 'variant'> & { title?: string; phases?: string[]; variant?: Variant };
+type Draft = Omit<Rep, 'index' | 'title' | 'phases' | 'group' | 'slot' | 'warnings' | 'move'> & {
+  title?: string; phases?: string[]; warnings?: string[];
+};
 
 /** Contiguous stretches where the bar is overhead: enters above `hi`, ends once below `lo`. */
 function overheadSegments(barH: number[], hi: number, lo: number): [number, number][] {
@@ -538,11 +602,14 @@ function detectPress(S: Signals, isPush: boolean): Draft[] {
 }
 
 // ---------- olympic lifts ----------
+// The lifter enters what they did (the composition); the detectors only find where each movement happens,
+// in order, and warn when the video doesn't look like the entry.
 interface Pull {
   L: number; // lift-off (floor) or start of the upward drive (hang)
   K: number; // bar passes the knee (= L when the hang starts above the knee)
   E: number; // full extension (end of second pull)
-  /** Set for lifts from the hang. */
+  top: number; // bar at its highest after the drive
+  /** As entered; set for lifts from the hang. */
   hang?: HangLevel;
   /** Hang lifts: frame where the bar starts coming down from standing into the hang, if seen. */
   set?: number;
@@ -554,13 +621,23 @@ const FLOOR_BAR = 0.3;
 const POWER_HIP_OVER_KNEE = 0.06;
 
 /**
- * Finds the pull that ends by `until`: walks back from the top of the bar's rise to where it was lowest.
- * A bar resting near the floor is a lift from the floor; anything higher (but below the hips) is a hang.
+ * The next upward drive of the bar from below the hips, from `from` on: bar speed over `minSpeed` while the
+ * bar is still low, rising above standing hip height. A deadlift up to the hang doesn't get that high.
  */
-function findPull(S: Signals, from: number, until: number): Pull | null {
-  if (until - from < S.sec(0.3)) return null;
-  // The bar peaks just before it reaches the rack or overhead; looking further back could find an earlier lift.
-  const top = argmax(S.barFloor, Math.max(from, until - S.sec(1.5)), until);
+function findDrive(S: Signals, from: number): { f: number; top: number } | null {
+  for (const minSpeed of [1.0, 0.7]) {
+    for (let f = Math.max(0, from); f < S.n; f++) {
+      if (S.speed[f] < minSpeed || S.barFloor[f] > S.hipH[f] + 0.2) continue;
+      const top = argmax(S.barFloor, f, Math.min(S.n - 1, f + S.sec(0.8)));
+      if (S.barFloor[top] >= S.standHip) return { f, top };
+      f = top;
+    }
+  }
+  return null;
+}
+
+/** The pull that peaks at `top`: walks back to where the bar was lowest and still before the drive. */
+function findPull(S: Signals, from: number, top: number, start: LiftStart): Pull {
   let lowest = S.barFloor[top];
   let k = top;
   while (k > from && S.barFloor[k - 1] <= lowest + 0.03) {
@@ -568,7 +645,6 @@ function findPull(S: Signals, from: number, until: number): Pull | null {
     lowest = Math.min(lowest, S.barFloor[k]);
   }
   const restStart = k;
-  if (S.barFloor[top] - lowest < 0.3) return null; // no real upward drive
   let L = top;
   for (let j = top; j >= restStart; j--) if (S.barFloor[j] <= lowest + 0.015) { L = j; break; }
   // Lift-off is the last moment the bar was still before the drive. (With a moving camera a resting bar can
@@ -576,24 +652,16 @@ function findPull(S: Signals, from: number, until: number): Pull | null {
   let drive = L;
   while (drive < top && S.speed[drive] < 0.4) drive++;
   for (let j = drive; j > L; j--) if (S.speed[j] <= 0.1) { L = j; break; }
+  L = Math.min(L, top - 2);
 
   const ext = S.hipAng.map((h, i) => h + S.knee[i]);
-  const kneePass = () => {
-    for (let j = L; j <= until; j++) if (S.barFloor[j] >= S.kneeH[j]) return j;
-    return Math.min(until, L + 1);
-  };
-  if (lowest <= FLOOR_BAR) {
-    const K = kneePass();
-    return { L, K, E: argmax(ext, K, until) };
+  let K = L;
+  if (start === 'floor' || start === 'below-knee') {
+    K = L + 1;
+    for (let j = L; j < top; j++) if (S.barFloor[j] >= S.kneeH[j]) { K = Math.max(L + 1, j); break; }
   }
-
-  // From the hang: the arms must hang with the bar well below the shoulders, otherwise this is not a pull
-  // (e.g. a jerk from the rack). A hang from the hip can have the bar above the hip joint marker.
-  if (S.barH[L] > -0.25) return null;
-  const rel = S.barFloor[L] - S.kneeH[L];
-  const thigh = Math.max(0.1, S.hipH[L] - S.kneeH[L]);
-  const hang: HangLevel = rel < -0.03 ? 'below-knee' : rel < 0.25 * thigh ? 'knee' : rel < 0.7 * thigh ? 'mid-thigh' : 'high';
-  const K = hang === 'below-knee' ? kneePass() : L;
+  const E = Math.max(K, argmax(ext, K, top - 1));
+  if (start === 'floor') return { L, K, E, top };
 
   // The hang phase starts the last time the lifter stood tall (legs and hips straight) before the drive.
   let set: number | undefined;
@@ -601,7 +669,24 @@ function findPull(S: Signals, from: number, until: number): Pull | null {
   for (let q = L - S.sec(0.2); q >= lim; q--) {
     if (S.knee[q] >= 160 && S.hipAng[q] >= 160) { set = q; break; }
   }
-  return { L, K, E: argmax(ext, K, until), hang, set };
+  return { L, K, E, top, hang: start, set };
+}
+
+/** Where the bar seems to start, and whether that clearly contradicts the entered start. */
+function startMismatch(S: Signals, L: number, start: LiftStart): LiftStart | null {
+  const b = S.barFloor[L], kn = S.kneeH[L];
+  const thigh = Math.max(0.1, S.hipH[L] - kn);
+  const pos = (b - kn) / thigh; // 0 at the knee, 1 at the hip
+  const floor = b <= FLOOR_BAR || b < kn - 0.22;
+  const seen: LiftStart = floor ? 'floor' : b - kn < -0.03 ? 'below-knee' : pos < 0.7 ? 'above-knee' : 'hip';
+  // Only warn with a clear margin past the boundary: the bar position is estimated from the hands.
+  const clash =
+    start === 'floor' ? !(b <= FLOOR_BAR + 0.08 || b < kn - 0.15)
+      : floor ? true
+        : start === 'below-knee' ? b - kn > 0.05
+          : start === 'above-knee' ? b - kn < -0.08 || pos > 0.9
+            : pos < 0.45;
+  return clash && seen !== start ? seen : null;
 }
 
 /** Phase marks for the pull part of a rep, and where the rep starts. */
@@ -620,13 +705,8 @@ function isPower(S: Signals, C: number) {
   return S.hipH[C] - S.kneeH[C] >= POWER_HIP_OVER_KNEE;
 }
 
-function liftTitle(base: 'snatch' | 'clean', p: Pull, power: boolean, jerk = false) {
-  const words = [p.hang ? 'hang' : '', power ? 'power' : '', base].filter(Boolean).join(' ') + (jerk ? ' & jerk' : '');
-  return words[0].toUpperCase() + words.slice(1) + (p.hang ? `, from ${HANG_LABEL[p.hang]}` : '');
-}
-
-/** Checks + metrics shared by the snatch and the clean pull. */
-function pullAnalysis(S: Signals, p: Pull, C: number, prefix: string, name: string, isSnatch: boolean) {
+/** Checks + metrics shared by the snatch and the clean pull. For a pull with no catch, `C` is the bar's top. */
+function pullAnalysis(S: Signals, p: Pull, C: number, prefix: string, name: string, isSnatch: boolean, finish: Finish) {
   const { L, K, E } = p;
   const P = (s: string) => `${name}: ${s}`;
   const startBall = S.barBall[L];
@@ -643,9 +723,11 @@ function pullAnalysis(S: Signals, p: Pull, C: number, prefix: string, name: stri
   const firstPull = floor || p.hang === 'below-knee';
   const shAtHang = -S.barShoulder[L];
   const hangBal = S.barFwd[L];
-  const power = isPower(S, C);
+  // Graded by what was entered: power catches get the power checks, pulls skip everything about a catch.
+  const power = finish === 'power';
+  const pull = finish === 'pull';
   // Elite reference values come from competition snatches: from the floor, squat catch.
-  const refs = isSnatch && floor && !power;
+  const refs = isSnatch && floor && finish === 'squat';
   // Early arm bend: how far the elbows close after their straightest moment, before full extension.
   // (In a side view the plates often hide the hands in the hang, so the elbow reading there is noisy;
   // the straightest moment is the reliable one.)
@@ -667,12 +749,14 @@ function pullAnalysis(S: Signals, p: Pull, C: number, prefix: string, name: stri
       ok: 'Weight over the middle of the foot', bad: hangBal > 0 ? 'Bar and weight drift toward the toes in the hang: sit the hips back' : 'Weight back on the heels in the hang: shoulders over the bar',
       why: 'From the hang there is no first pull to fix your balance: whatever position you start the drive in is the one the bar leaves from. Start with the bar over the middle of the foot.',
       limit: 'Pass: bar within 6 cm of midfoot when the drive starts, warn ≤ 10 cm', basis: 'estimate', sources: [],
-    }), check({
+    })] : []),
+    // A pull is all about the extension, so the arms stay long in pulls from the floor too.
+    ...(p.hang || pull ? [check({
       id: `${prefix}hang-arms`, label: P('arms long until full extension'), value: armBend, display: deg(armBend),
       status: grade(armBend, (v) => v >= 160, (v) => v >= 150), at: E, frame: armBendAt,
       ok: 'Arms stay long, legs and hips do the work', bad: 'Early arm bend: keep the arms long until the hips and knees finish',
-      why: 'Bending the arms before full extension is the most common hang fault: it cuts the leg drive short and pulls the bar forward. The arms only pull you under after the extension.',
-      limit: 'Pass: elbows ≥ 160° from the hang to full extension, warn ≥ 150°', basis: 'estimate', sources: ['everettOver'],
+      why: 'Bending the arms before full extension is the most common hang and pull fault: it cuts the leg drive short and pulls the bar forward. The arms only pull you under after the extension.',
+      limit: 'Pass: elbows ≥ 160° from the start to full extension, warn ≥ 150°', basis: 'estimate', sources: ['everettOver'],
     })] : []),
     ...(floor ? [check({
       id: `${prefix}start`, label: P('bar over balls of the feet'), value: startBall, display: cm(Math.abs(startBall)),
@@ -730,13 +814,13 @@ function pullAnalysis(S: Signals, p: Pull, C: number, prefix: string, name: stri
       why: 'Pulling under before the hips and knees are extended leaves bar speed and height on the table.',
       limit: 'Pass ≥ 168°, warn ≥ 158° (hip and knee)', basis: 'estimate', sources: [],
     }),
-    check({
+    ...(pull ? [] : [check({
       id: `${prefix}loop`, label: P('bar loop after extension'), value: loop, display: cm(Math.max(0, loop)),
       status: grade(loop, (v) => v <= 0.08, (v) => v <= 0.14), at: C, frame: worst(S.barX, E, C),
       ok: 'Tight bar path', bad: 'Bar loops forward: the hips are banging it away',
       why: 'Some forward bar travel after hip contact is normal, but a big loop means chasing the bar forward in the catch.',
       limit: 'Pass ≤ 8 cm forward after extension, warn ≤ 14 cm', basis: 'estimate', sources: [],
-    }),
+    })]),
   ];
 
   const peakSpeed = max(S.win(S.speed, K, C));
@@ -779,31 +863,28 @@ function pullAnalysis(S: Signals, p: Pull, C: number, prefix: string, name: stri
       ...(refs ? { ref: 'elite ≈ −4 to −6 cm (toward lifter)', refSource: 'musser2014' as const } : {}),
     }] : []),
     ...(p.hang ? [{
-      id: `${prefix}hang-pos`, label: `Hang bar height (${HANG_LABEL[p.hang]})`, value: S.barFloor[L],
+      id: `${prefix}hang-pos`, label: `Hang bar height (${START_LABEL[p.hang]})`, value: S.barFloor[L],
       display: cm(S.barFloor[L]), at: L,
     }] : []),
-    {
-      id: `${prefix}drop`, label: 'Drop into the catch', value: drop, display: cm(drop), at: C, frame: topI,
-      ...(refs ? { ref: 'elite ≈ 17 cm', refSource: 'nagao2019' as const } : {}),
-    },
-    {
-      id: `${prefix}back`, label: 'Bar back into the catch', value: back, display: cm(back), at: C,
-      ...(refs ? { ref: 'elite ≈ 11 cm', refSource: 'nagao2019' as const } : {}),
-    },
-    { id: `${prefix}under`, label: 'Pull under time', value: S.t[C] - S.t[E], display: secs(S.t[C] - S.t[E]), at: C },
-    { id: `${prefix}catch-knee`, label: 'Catch knee angle', value: S.knee[C], display: deg(S.knee[C]), at: C },
-    {
-      id: `${prefix}catch-depth`, label: `Catch: hip vs knee (${isPower(S, C) ? 'power' : 'squat'})`, value: S.hipH[C] - S.kneeH[C],
-      display: scm(S.hipH[C] - S.kneeH[C]), at: C,
-      ref: `power if hip ≥ ${(POWER_HIP_OVER_KNEE * 100).toFixed(0)} cm above knee (thighs above parallel)`,
-    },
+    ...(pull ? [] : [
+      {
+        id: `${prefix}drop`, label: 'Drop into the catch', value: drop, display: cm(drop), at: C, frame: topI,
+        ...(refs ? { ref: 'elite ≈ 17 cm', refSource: 'nagao2019' as const } : {}),
+      },
+      {
+        id: `${prefix}back`, label: 'Bar back into the catch', value: back, display: cm(back), at: C,
+        ...(refs ? { ref: 'elite ≈ 11 cm', refSource: 'nagao2019' as const } : {}),
+      },
+      { id: `${prefix}under`, label: 'Pull under time', value: S.t[C] - S.t[E], display: secs(S.t[C] - S.t[E]), at: C },
+      { id: `${prefix}catch-knee`, label: 'Catch knee angle', value: S.knee[C], display: deg(S.knee[C]), at: C },
+      {
+        id: `${prefix}catch-depth`, label: `Catch: hip vs knee (${isPower(S, C) ? 'power' : 'squat'})`, value: S.hipH[C] - S.kneeH[C],
+        display: scm(S.hipH[C] - S.kneeH[C]), at: C,
+        ref: `power if hip ≥ ${(POWER_HIP_OVER_KNEE * 100).toFixed(0)} cm above knee (thighs above parallel)`,
+      },
+    ]),
   ];
   return { checks, metrics, peakSpeed };
-}
-
-function standUpAfter(S: Signals, from: number, limit: number, standHip: number): number {
-  for (let k = from; k <= limit; k++) if (S.hipH[k] >= standHip - 0.05) return k;
-  return limit;
 }
 
 function recoveryCheck(S: Signals, id: string, label: string, s: number, e: number): Check {
@@ -817,81 +898,125 @@ function recoveryCheck(S: Signals, id: string, label: string, s: number, e: numb
   });
 }
 
-function detectSnatch(S: Signals): Draft[] {
-  const { barH, hipH, sec, t } = S;
-  const reps: Draft[] = [];
-  const hMax = percentile(barH, 98);
-  if (hMax < 0.25) return reps;
-  const standHip = percentile(hipH, 90);
-  let prevEnd = 0;
-  for (const [a, e] of overheadSegments(barH, 0.6 * hMax, 0.3 * hMax)) {
-    if (a <= prevEnd && reps.length) continue;
-    const p = findPull(S, Math.max(prevEnd, a - sec(10)), a);
-    if (!p) continue;
-    const C = argmin(hipH, p.E, Math.min(e, p.E + sec(1.5)));
-    const power = isPower(S, C);
-    const pm = pullMarks(p);
-    const St = standUpAfter(S, C, e, standHip);
-    const { lowerStart, end } = overheadTail(S, St, e);
-    const pa = pullAnalysis(S, p, C, '', 'Pull', true);
-    const out = S.footOut[C];
-    pa.checks.push(
-      pressOutCheck(S, 'catch-lock', 'Locked out in the catch, no press-out', C, Math.min(St, C + sec(0.6))),
-      check({
-        id: 'catch-feet', label: 'Bar over the feet in the catch', value: out, display: cm(out),
-        status: grade(out, (v) => v <= 0.01, (v) => v <= 0.05), at: C,
-        ok: 'Bar balanced over the feet', bad: 'Bar outside your base in the catch: you will chase it',
-        why: 'In the overhead squat the bar must stay over the feet. The head moves forward and the torso inclines slightly to keep it there.',
-        limit: 'Pass: bar between heel and toe, warn ≤ 5 cm outside', basis: 'estimate', sources: ['everettSnatchOH'],
-      }),
-      recoveryCheck(S, 'recover', 'Stable recovery', C, St),
-      neckCheck(S, 'neck', 'Bar over the back of the neck', St, lowerStart),
-      ...stillCheck(S, 'still', St, lowerStart),
-    );
-    pa.metrics.push(
-      { id: 'recovery', label: 'Recovery time', value: t[St] - t[C], display: secs(t[St] - t[C]), at: St },
-      { id: 'lift-time', label: p.hang ? 'Hang to standing' : 'Floor to standing', value: t[St] - t[p.L], display: secs(t[St] - t[p.L]), at: St },
-    );
-    reps.push({
-      title: liftTitle('snatch', p, power),
-      variant: { parts: ['snatch'], start: p.hang ? 'hang' : 'floor', hang: p.hang, catch: power ? 'power' : 'squat' },
-      start: pm.start, end,
-      marks: { ...pm.marks, turnover: p.E, recover: C, lower: lowerStart },
-      peakSpeed: pa.peakSpeed, peakAt: C, metrics: pa.metrics, checks: pa.checks,
-    });
-    prevEnd = end;
+
+/** Lowest point of `a` from `from`, stopping once it has clearly come back up (a bounce in the hole is allowed). */
+function settleMin(a: number[], from: number, to: number, rebound: number): number {
+  let m = from;
+  for (let k = from; k <= to; k++) {
+    if (a[k] < a[m]) m = k;
+    else if (a[k] > a[m] + rebound) break;
   }
-  return reps;
+  return m;
 }
 
-/** Frames where the bar arrives at the shoulders from below and stays there (a clean being racked). */
-function rackArrivals(S: Signals): number[] {
-  const out: number[] = [];
-  const inRack = (k: number) => S.barH[k] >= -0.15 && S.barH[k] < 0.3;
-  for (let k = 1; k < S.n; k++) {
-    if (!(S.barH[k - 1] < -0.15 && inRack(k))) continue;
-    let j = k;
-    while (j < S.n - 1 && inRack(j + 1)) j++;
-    if (j - k >= S.sec(0.3)) out.push(k);
-    k = j;
+/** First frame after `from` where the hips are most of the way back up to standing height `stand`. */
+function standUp(S: Signals, from: number, limit: number, stand = S.standHip): number {
+  const target = S.hipH[from] + Math.max(0.03, 0.75 * (stand - S.hipH[from]));
+  for (let k = from + 1; k <= limit; k++) if (S.hipH[k] >= target) return k;
+  return Math.max(from + 1, limit);
+}
+
+/** The bar coming down at the end of a movement (to the floor, the hips or the rack). */
+function lowering(S: Signals, from: number, limit: number): { lowerStart: number; end: number } | null {
+  if (limit <= from + 1) return null;
+  const ref = max(S.win(S.barFloor, from, Math.min(limit, from + S.sec(0.3))));
+  let k = from;
+  while (k <= limit && S.barFloor[k] >= ref - 0.3) k++;
+  if (k > limit) return null;
+  let s = k;
+  while (s > from + 1 && S.speed[s - 1] < -0.1) s--;
+  let end = k;
+  while (end < limit && end - k < S.sec(1.5) && S.speed[end] < -0.08) end++;
+  return { lowerStart: s, end };
+}
+
+/** One movement found in the clip. `build` gets the last frame before the next movement. */
+interface Found {
+  start: number;
+  /** Where the search for the next movement begins. */
+  ready: number;
+  /** lower: look for the bar coming down after this movement. */
+  build: (limit: number, lower: boolean) => Draft;
+}
+
+const liftTime = (S: Signals, from: number, to: number, hang: boolean): Metric => ({
+  id: 'lift-time', label: hang ? 'Hang to standing' : 'Floor to standing', value: S.t[to] - S.t[from], display: secs(S.t[to] - S.t[from]), at: to,
+});
+
+function findLift(S: Signals, m: Extract<Move, { type: 'lift' }>, from: number): Found | null {
+  const d = findDrive(S, from);
+  if (!d) return null;
+  const p = findPull(S, from, d.top, m.start);
+  const isSnatch = m.lift === 'snatch';
+  const prefix = isSnatch ? '' : 'clean-';
+  const name = isSnatch ? 'Pull' : 'Clean';
+  const pm = pullMarks(p);
+  const warnings: string[] = [];
+  const seen = startMismatch(S, p.L, m.start);
+  if (seen) warnings.push(`Entered from ${START_LABEL[m.start]}, but the bar seems to start from ${START_LABEL[seen]}.`);
+
+  if (m.finish === 'pull') {
+    // A pull ends once the bar has come back down and stopped.
+    let end = p.top;
+    while (end < S.n - 1 && end - p.top < S.sec(3) && !(S.barFloor[end] < S.barFloor[p.top] - 0.1 && S.speed[end] > -0.08)) end++;
+    return {
+      start: pm.start, ready: end,
+      build: (limit) => {
+        const pa = pullAnalysis(S, p, p.top, prefix, name, isSnatch, 'pull');
+        return {
+          start: pm.start, end: Math.max(p.top + 1, Math.min(end, limit)), marks: { ...pm.marks, lower: p.top },
+          peakSpeed: pa.peakSpeed, peakAt: p.top, metrics: pa.metrics, checks: pa.checks, warnings,
+        };
+      },
+    };
   }
-  return out;
+
+  const C = settleMin(S.hipH, p.E, Math.min(S.n - 1, p.E + S.sec(2)), 0.08);
+  const St = standUp(S, C, Math.min(S.n - 1, C + S.sec(6)));
+  // The hip joint marker sits above the hip crease, so in a deep squat it can read level with the knee:
+  // the knee angle settles it.
+  const depth = S.hipH[C] - S.kneeH[C];
+  const kneeC = S.knee[C];
+  if (m.finish === 'power' && (depth < 0 || kneeC < 75)) warnings.push('Entered a power catch, but you went below parallel: this looks like a squat catch.');
+  if (m.finish === 'squat' && depth > 0.12 && kneeC > 90) warnings.push('Entered a squat catch, but the hips stayed well above the knees: this looks like a power catch.');
+  return {
+    start: pm.start, ready: St,
+    build: (limit, lower) => {
+      const low = lower ? lowering(S, St, limit) : null;
+      const end = Math.max(St + 1, low ? low.end : Math.min(limit, St + S.sec(2)));
+      const pa = pullAnalysis(S, p, C, prefix, name, isSnatch, m.finish);
+      if (isSnatch) {
+        const out = S.footOut[C];
+        pa.checks.push(
+          pressOutCheck(S, 'catch-lock', 'Locked out in the catch, no press-out', C, Math.min(St, C + S.sec(0.6))),
+          check({
+            id: 'catch-feet', label: 'Bar over the feet in the catch', value: out, display: cm(out),
+            status: grade(out, (v) => v <= 0.01, (v) => v <= 0.05), at: C,
+            ok: 'Bar balanced over the feet', bad: 'Bar outside your base in the catch: you will chase it',
+            why: 'In the overhead squat the bar must stay over the feet. The head moves forward and the torso inclines slightly to keep it there.',
+            limit: 'Pass: bar between heel and toe, warn ≤ 5 cm outside', basis: 'estimate', sources: ['everettSnatchOH'],
+          }),
+          recoveryCheck(S, 'recover', 'Stable recovery', C, St),
+          neckCheck(S, 'neck', 'Bar over the back of the neck', St, Math.max(St + 1, low ? low.lowerStart : end)),
+          ...(low ? stillCheck(S, 'still', St, low.lowerStart) : []),
+        );
+        pa.metrics.push({ id: 'recovery', label: 'Recovery time', value: S.t[St] - S.t[C], display: secs(S.t[St] - S.t[C]), at: St });
+      } else {
+        pa.checks.push(...cleanChecks(S, C));
+        pa.metrics.push({ id: 'clean-stand', label: 'Clean recovery time', value: S.t[St] - S.t[C], display: secs(S.t[St] - S.t[C]), at: St });
+      }
+      pa.metrics.push(liftTime(S, p.L, St, !!p.hang));
+      const marks: Record<string, number> = isSnatch ? { ...pm.marks, turnover: p.E, recover: C } : { ...pm.marks, catch: p.E, stand: C };
+      if (low) marks.lower = low.lowerStart;
+      return { start: pm.start, end, marks, peakSpeed: pa.peakSpeed, peakAt: C, metrics: pa.metrics, checks: pa.checks, warnings };
+    },
+  };
 }
 
-interface CleanPart {
-  p: Pull;
-  rack: number; // bar arrives at the shoulders
-  C: number; // bottom of the catch
-  St: number; // standing with the bar racked
-  power: boolean;
-}
-
-function cleanAnalysis(S: Signals, c: CleanPart) {
-  const { p, C } = c;
-  const pa = pullAnalysis(S, p, C, 'clean-', 'Clean', false);
+function cleanChecks(S: Signals, C: number): Check[] {
   const elbowsUp = S.upperArm[C];
   const torsoC = S.torso[C];
-  pa.checks.push(
+  return [
     check({
       id: 'clean-elbows', label: 'Clean: elbows up in the catch', value: elbowsUp, display: deg(elbowsUp),
       status: grade(elbowsUp, (v) => v >= 60, (v) => v >= 45), at: C,
@@ -906,183 +1031,259 @@ function cleanAnalysis(S: Signals, c: CleanPart) {
       why: 'The torso must be as upright as possible in the clean catch so the bar stays on the shoulders over the feet.',
       limit: 'Pass ≤ 25° forward lean, warn ≤ 35°', basis: 'estimate', sources: ['everettClean'],
     }),
-  );
-  pa.metrics.push({ id: 'clean-stand', label: 'Clean recovery time', value: S.t[c.St] - S.t[C], display: secs(S.t[c.St] - S.t[C]), at: c.St });
-  return pa;
+  ];
 }
 
-/** Jerk from the rack: dip, drive, receive, recover, lower. `St` is the earliest frame the dip may start. */
-function jerkAnalysis(S: Signals, St: number, a: number, e: number, standHip: number) {
-  const { hipH, sec, win, t } = S;
-  const winStart = Math.max(St, a - sec(1.5));
-  const dipBottom = argmin(hipH, winStart, a);
-  const standH = max(win(hipH, Math.max(St, dipBottom - sec(1.5)), dipBottom));
-  let dipStart = dipBottom;
-  while (dipStart > winStart && hipH[dipStart - 1] < standH - 0.01) dipStart--;
-  const D = argmax(hipH, dipBottom, Math.min(e, dipBottom + sec(0.6)));
-  const R = argmin(hipH, D, Math.min(e, D + sec(1.0)));
-  const St2 = standUpAfter(S, R, e, standHip);
-  const { lowerStart, end } = overheadTail(S, St2, e);
-
-  const dip = Math.max(0, standH - hipH[dipBottom]);
+/** Dip from the rack: torso, depth and a straight-down bar. Shared by the jerk and the dip on its own. */
+function dipChecks(S: Signals, prefix: string, name: string, dipStart: number, dipBottom: number, standH: number) {
+  const { win } = S;
+  const dip = Math.max(0, standH - S.hipH[dipBottom]);
   const dipPct = (100 * dip) / S.heightM;
   const dipTorso = max(win(S.torso, dipStart, dipBottom).map(Math.abs));
   const dipShift = Math.abs(S.barX[dipBottom] - S.barX[dipStart]);
-  const driveKnee = max(win(S.knee, dipBottom, D));
-  const jerkPeak = max(win(S.speed, dipBottom, R));
   const checks: Check[] = [
     check({
-      id: 'jerk-torso', label: 'Jerk: torso vertical in the dip', value: dipTorso, display: deg(dipTorso),
+      id: `${prefix}torso`, label: `${name}: torso vertical in the dip`, value: dipTorso, display: deg(dipTorso),
       status: grade(dipTorso, (v) => v <= 8, (v) => v <= 15), at: dipBottom, frame: worst(S.torso, dipStart, dipBottom, Math.abs),
       ok: 'Vertical dip', bad: 'Torso tips forward in the dip: knees out, chest tall',
-      why: 'A vertical torso lets the legs drive the bar straight up. Tipping forward sends the bar forward, so you have to chase it in the split.',
+      why: 'A vertical torso lets the legs drive the bar straight up. Tipping forward sends the bar forward, so you have to chase it.',
       limit: 'Pass ≤ 8°, warn ≤ 15°', basis: 'estimate', sources: ['catalystDip'],
     }),
     check({
-      id: 'jerk-depth', label: 'Jerk: dip depth', value: dipPct, display: `${(dip * 100).toFixed(0)} cm · ${dipPct.toFixed(0)}%`,
+      id: `${prefix}depth`, label: `${name}: dip depth`, value: dipPct, display: `${(dip * 100).toFixed(0)} cm · ${dipPct.toFixed(0)}%`,
       status: grade(dipPct, (v) => v >= 8 && v <= 12, (v) => v >= 6 && v <= 14), at: dipBottom,
       ok: 'Dip depth in range', bad: dipPct < 8 ? 'Dip a bit deeper for more drive' : 'Dip too deep: harder to stay balanced and reverse fast',
       why: 'The basic guideline for jerk dip depth is about 10% of your height, adjusted a bit for jerk style. Too deep and you struggle to keep position and stop quickly at the bottom.',
       limit: 'Pass 8–12% of height, warn 6–14%', basis: 'coaching', sources: ['catalystDip'],
     }),
     check({
-      id: 'jerk-straight', label: 'Jerk: bar dips straight down', value: dipShift, display: cm(dipShift),
+      id: `${prefix}straight`, label: `${name}: bar dips straight down`, value: dipShift, display: cm(dipShift),
       status: grade(dipShift, (v) => v <= 0.03, (v) => v <= 0.06), at: dipBottom,
       ok: 'Straight dip', bad: 'Bar shifts in the dip: stay balanced over the whole foot',
       why: 'Any forward or backward shift in the dip becomes a forward or backward drive.',
       limit: 'Pass ≤ 3 cm horizontal shift, warn ≤ 6 cm', basis: 'estimate', sources: [],
     }),
-    check({
-      id: 'jerk-drive', label: 'Jerk: full leg drive', value: driveKnee, display: deg(driveKnee),
-      status: grade(driveKnee, (v) => v >= 165, (v) => v >= 155), at: D, frame: worst(S.knee, dipBottom, D),
-      ok: 'Full leg drive', bad: 'Finish the drive before moving the feet',
-      why: 'Splitting before the legs extend cuts off the drive and leaves you pressing the bar.',
-      limit: 'Pass ≥ 165° knee, warn ≥ 155°', basis: 'estimate', sources: [],
-    }),
-    pressOutCheck(S, 'jerk-lock', 'Jerk: locked out on landing, no press-out', R, Math.min(St2, R + sec(0.6))),
-    neckCheck(S, 'jerk-neck', 'Jerk: bar over the back of the neck', R, St2),
-    recoveryCheck(S, 'jerk-recover', 'Jerk: stable recovery', R, St2),
-    ...stillCheck(S, 'jerk-still', St2, lowerStart),
   ];
-  const metrics: Metric[] = [
-    { id: 'jerk-dip', label: 'Jerk dip depth', value: dip, display: `${cm(dip)} · ${dipPct.toFixed(0)}%`, at: dipBottom, ref: '≈ 10% of height', refSource: 'catalystDip' },
-    { id: 'jerk-peak', label: 'Jerk peak speed', value: jerkPeak, display: ms(jerkPeak), at: R, frame: worst(S.speed, dipBottom, R) },
-    { id: 'jerk-under', label: 'Jerk drop under time', value: t[R] - t[D], display: secs(t[R] - t[D]), at: R },
-  ];
+  return { checks, dip, dipPct };
+}
+
+/** Bar overhead for a moment: above the nose by `OVERHEAD` m. */
+const OVERHEAD = 0.15;
+
+/** Jerk from the rack: dip, drive, receive, recover, lower. The dip may start at `from` at the earliest. */
+function findJerk(S: Signals, m: Extract<Move, { type: 'jerk' }>, from: number): Found | null {
+  const { hipH, sec, win, t } = S;
+  // A jerk starts from the rack: after a previous jerk, wait until the bar has come back down.
+  let k0 = Math.max(0, from);
+  while (k0 < S.n && S.barNose[k0] > 0) k0++;
+  let a = -1;
+  for (let k = k0; k < S.n; k++) {
+    if (S.barNose[k] <= OVERHEAD) continue;
+    let j = k;
+    while (j < S.n - 1 && S.barNose[j + 1] > OVERHEAD) j++;
+    if (j - k >= sec(0.15)) { a = k; break; }
+    k = j;
+  }
+  if (a < 0) return null;
+  let e = a;
+  while (e < S.n - 1 && e - a < sec(8) && S.barNose[e + 1] > 0) e++;
+  const winStart = Math.max(from, a - sec(1.5));
+  const dipBottom = argmin(hipH, winStart, a);
+  const standH = max(win(hipH, Math.max(from, dipBottom - sec(1.5)), dipBottom));
+  let dipStart = dipBottom;
+  while (dipStart > winStart && hipH[dipStart - 1] < standH - 0.01) dipStart--;
+  const D = argmax(hipH, dipBottom, Math.min(e, dipBottom + sec(0.6)));
+  const R = settleMin(hipH, D, Math.min(S.n - 1, D + sec(1)), 0.05);
+  const St2 = standUp(S, R, Math.min(S.n - 1, R + sec(5)), standH);
+
+  const warnings: string[] = [];
+  const gap = median(win(S.feetGap, R, R + sec(0.2)));
+  const split = gap >= 0.25 * S.heightM;
+  if (m.style === 'split' && !split) warnings.push('Entered a split jerk, but the feet stayed side by side: this looks like a push or power jerk.');
+  if (m.style === 'push' && split) warnings.push('Entered a push / power jerk, but the feet split front and back: this looks like a split jerk.');
+
   return {
-    checks, metrics, jerkPeak, R, St2, end,
-    marks: { dip: dipStart, drive: dipBottom, receive: D, recover: R, lower: lowerStart } as Record<string, number>,
-    start: dipStart,
+    start: dipStart, ready: St2,
+    build: (limit, lower) => {
+      const low = lower ? lowering(S, St2, limit) : null;
+      const end = Math.max(St2 + 1, low ? low.end : Math.min(limit, St2 + sec(2)));
+      const dc = dipChecks(S, 'jerk-', 'Jerk', dipStart, dipBottom, standH);
+      const driveKnee = max(win(S.knee, dipBottom, D));
+      const jerkPeak = max(win(S.speed, dipBottom, R));
+      const checks: Check[] = [
+        ...dc.checks,
+        check({
+          id: 'jerk-drive', label: 'Jerk: full leg drive', value: driveKnee, display: deg(driveKnee),
+          status: grade(driveKnee, (v) => v >= 165, (v) => v >= 155), at: D, frame: worst(S.knee, dipBottom, D),
+          ok: 'Full leg drive', bad: 'Finish the drive before moving the feet',
+          why: 'Moving the feet before the legs extend cuts off the drive and leaves you pressing the bar.',
+          limit: 'Pass ≥ 165° knee, warn ≥ 155°', basis: 'estimate', sources: [],
+        }),
+        pressOutCheck(S, 'jerk-lock', 'Jerk: locked out on landing, no press-out', R, Math.min(St2, R + sec(0.6))),
+        neckCheck(S, 'jerk-neck', 'Jerk: bar over the back of the neck', R, St2),
+        recoveryCheck(S, 'jerk-recover', 'Jerk: stable recovery', R, St2),
+        ...(low ? stillCheck(S, 'jerk-still', St2, low.lowerStart) : []),
+      ];
+      const metrics: Metric[] = [
+        { id: 'jerk-dip', label: 'Jerk dip depth', value: dc.dip, display: `${cm(dc.dip)} · ${dc.dipPct.toFixed(0)}%`, at: dipBottom, ref: '≈ 10% of height', refSource: 'catalystDip' },
+        { id: 'jerk-peak', label: 'Jerk peak speed', value: jerkPeak, display: ms(jerkPeak), at: R, frame: worst(S.speed, dipBottom, R) },
+        { id: 'jerk-under', label: 'Jerk drop under time', value: t[R] - t[D], display: secs(t[R] - t[D]), at: R },
+        { id: 'jerk-feet', label: 'Feet apart in the receive', value: gap, display: cm(gap), at: R, ref: `split if ≥ ${(25 * S.heightM).toFixed(0)} cm (25% of height)` },
+      ];
+      const marks: Record<string, number> = { dip: dipStart, drive: dipBottom, receive: D, recover: R };
+      if (low) marks.lower = low.lowerStart;
+      return { start: dipStart, end, marks, peakSpeed: jerkPeak, peakAt: R, metrics, checks, warnings };
+    },
   };
 }
 
-/**
- * Clean & jerk, a clean on its own, or a jerk on its own (clip starts with the bar in the rack).
- * Cleans are found from the bar arriving at the shoulders, jerks from the bar going overhead; a jerk that
- * follows a clean with the bar kept on the shoulders becomes one clean & jerk rep.
- */
-function detectCleanJerk(S: Signals): Draft[] {
-  const { barH, hipH, sec, t } = S;
-  const reps: Draft[] = [];
-  const hMax = percentile(barH, 98);
-  const standHip = percentile(hipH, 90);
-  const jerks = hMax >= 0.25 ? overheadSegments(barH, Math.max(0.25, 0.6 * hMax), Math.max(0.12, 0.3 * hMax)) : [];
-
-  // ---- cleans ----
-  const cleans: CleanPart[] = [];
-  let lastEnd = 0;
-  for (const rack of rackArrivals(S)) {
-    if (rack <= lastEnd) continue;
-    // Don't reach back past an earlier jerk.
-    const prevJerk = jerks.filter(([, e]) => e < rack).pop();
-    const from = Math.max(lastEnd, prevJerk ? prevJerk[1] : 0, rack - sec(15));
-    const p = findPull(S, from, rack);
-    if (!p) continue;
-    const nextJerk = jerks.find(([a]) => a > rack);
-    const limit = Math.min(S.n - 1, nextJerk ? nextJerk[0] : S.n - 1);
-    const C = argmin(hipH, p.E, Math.min(limit, p.E + sec(1.5)));
-    const St = standUpAfter(S, C, Math.min(limit, C + sec(6)), standHip);
-    cleans.push({ p, rack, C, St, power: isPower(S, C) });
-    lastEnd = St;
+/** A dip with the bar in the rack: the hips drop at least 6% of height and come back up, without going under. */
+function findDip(S: Signals, from: number): Found | null {
+  const { hipH, sec, win, t } = S;
+  const need = 0.06 * S.heightM;
+  for (let f = Math.max(0, from); f < S.n; f++) {
+    const ref = max(win(hipH, Math.max(from, f - sec(2)), f));
+    if (hipH[f] >= ref - need) continue;
+    const bottom = settleMin(hipH, f, Math.min(S.n - 1, f + sec(1)), 0.03);
+    let dipStart = bottom;
+    while (dipStart > Math.max(0, from) && hipH[dipStart - 1] < ref - 0.01) dipStart--;
+    let up = bottom + 1;
+    while (up < S.n - 1 && up - bottom < sec(3) && hipH[up] < ref - 0.03) up++;
+    const warnings: string[] = [];
+    if (max(win(S.barNose, bottom, Math.min(S.n - 1, up + sec(0.3)))) > OVERHEAD) {
+      warnings.push('The bar went overhead: this looks like a jerk, not a dip.');
+    }
+    return {
+      start: dipStart, ready: up,
+      build: (limit, lower) => {
+        const low = lower ? lowering(S, up, limit) : null;
+        const end = Math.max(up + 1, low ? low.end : Math.min(limit, up + sec(1.5)));
+        const dc = dipChecks(S, 'dip-', 'Dip', dipStart, bottom, ref);
+        const peak = max(win(S.speed, bottom, up));
+        const metrics: Metric[] = [
+          { id: 'dip-depth', label: 'Dip depth', value: dc.dip, display: `${cm(dc.dip)} · ${dc.dipPct.toFixed(0)}%`, at: bottom, ref: '≈ 10% of height', refSource: 'catalystDip' },
+          { id: 'dip-down', label: 'Dip time', value: t[bottom] - t[dipStart], display: secs(t[bottom] - t[dipStart]), at: bottom },
+          { id: 'dip-up', label: 'Back to standing', value: t[up] - t[bottom], display: secs(t[up] - t[bottom]), at: up },
+        ];
+        const marks: Record<string, number> = { dip: dipStart, up: bottom };
+        if (low) marks.lower = low.lowerStart;
+        return { start: dipStart, end, marks, peakSpeed: peak, peakAt: up, metrics, checks: dc.checks, warnings };
+      },
+    };
   }
+  return null;
+}
 
-  // ---- jerks, each paired with the clean before it if the bar stayed on the shoulders ----
-  const used = new Set<CleanPart>();
-  let prevEnd = 0;
-  for (const [a, e] of jerks) {
-    if (a <= prevEnd && reps.length) continue;
-    const c = cleans.filter((x) => x.St < a && x.rack >= prevEnd && !used.has(x)).pop();
-    // The bar stays on the shoulders between the clean and the jerk (allow some marker jitter in the rack).
-    const paired = c && percentile(S.win(barH, c.rack, a), 3) >= -0.3 ? c : undefined;
-    if (paired) used.add(paired);
-    const jk = jerkAnalysis(S, paired ? paired.St : Math.max(prevEnd, a - sec(15)), a, e, standHip);
-    const checks: Check[] = [];
-    const metrics: Metric[] = [];
-    let peakSpeed = jk.jerkPeak, peakAt = jk.R;
-    let start = jk.start, marks = jk.marks;
-    let title = 'Jerk';
-    const variant: Variant = { parts: ['jerk'] };
-    if (paired) {
-      const pa = cleanAnalysis(S, paired);
-      checks.push(...pa.checks);
-      metrics.push(...pa.metrics);
-      peakSpeed = pa.peakSpeed;
-      peakAt = paired.C;
-      const pm = pullMarks(paired.p);
-      start = pm.start;
-      marks = { ...pm.marks, catch: paired.p.E, stand: paired.C, ...jk.marks };
-      title = liftTitle('clean', paired.p, paired.power, true);
-      Object.assign(variant, {
-        parts: ['clean', 'jerk'], start: paired.p.hang ? 'hang' : 'floor', hang: paired.p.hang, catch: paired.power ? 'power' : 'squat',
-      });
-    }
-    checks.push(...jk.checks);
-    metrics.push(...jk.metrics);
-    if (paired) {
-      metrics.push({
-        id: 'lift-time', label: paired.p.hang ? 'Hang to finish' : 'Floor to finish',
-        value: t[jk.St2] - t[paired.p.L], display: secs(t[jk.St2] - t[paired.p.L]), at: jk.St2,
-      });
-    }
-    reps.push({ title, variant, start, end: jk.end, marks, peakSpeed, peakAt, metrics, checks });
-    prevEnd = jk.end;
-  }
+/** A squat (front or overhead): the hips drop near or below knee height and come back up. */
+function findSquat(S: Signals, m: Extract<Move, { type: 'front-squat' | 'overhead-squat' }>, from: number): Found | null {
+  const { hipH, kneeH, sec, win, t } = S;
+  let f = Math.max(0, from);
+  while (f < S.n && hipH[f] >= kneeH[f] + 0.15) f++;
+  if (f >= S.n) return null;
+  const bottom = settleMin(hipH, f, Math.min(S.n - 1, f + sec(3)), 0.05);
+  const stand = max(win(hipH, Math.max(from, f - sec(3)), f));
+  let down = f;
+  while (down > Math.max(0, from) && hipH[down - 1] < stand - 0.03) down--;
+  const up = standUp(S, bottom, Math.min(S.n - 1, bottom + sec(5)), stand);
+  const front = m.type === 'front-squat';
+  const name = front ? 'Front squat' : 'Overhead squat';
+  const prefix = front ? 'fs-' : 'ohs-';
+  return {
+    start: down, ready: up,
+    build: (limit, lower) => {
+      const low = lower ? lowering(S, up, limit) : null;
+      const end = Math.max(up + 1, low ? low.end : Math.min(limit, up + sec(1.5)));
+      const depth = hipH[bottom] - kneeH[bottom];
+      const checks: Check[] = [
+        check({
+          id: `${prefix}depth`, label: `${name}: hips below the knees`, value: depth, display: scm(depth),
+          status: grade(depth, (v) => v <= 0, (v) => v <= POWER_HIP_OVER_KNEE), at: bottom,
+          ok: 'Full depth', bad: 'Squat deeper: hips below the knees',
+          why: 'The squat in the clean and the snatch catch is a full squat. Training it to full depth builds the position you receive the bar in.',
+          limit: 'Pass: hip joint at or below the knee joint, warn up to 6 cm above (about parallel)', basis: 'estimate', sources: [],
+        }),
+      ];
+      if (front) {
+        checks.push(...cleanChecks(S, bottom).map((c) => ({ ...c, id: c.id.replace('clean-', 'fs-'), label: c.label.replace('Clean: ', 'Front squat: ').replace('in the catch', 'at the bottom') })));
+      } else {
+        const out = S.footOut[bottom];
+        const lock = min(win(S.elbow, down, up));
+        checks.push(
+          check({
+            id: 'ohs-feet', label: 'Overhead squat: bar over the feet', value: out, display: cm(out),
+            status: grade(out, (v) => v <= 0.01, (v) => v <= 0.05), at: bottom,
+            ok: 'Bar balanced over the feet', bad: 'Bar outside your base at the bottom: head through, chest up',
+            why: 'In the overhead squat the bar must stay over the feet. The head moves forward and the torso inclines slightly to keep it there.',
+            limit: 'Pass: bar between heel and toe, warn ≤ 5 cm outside', basis: 'estimate', sources: ['everettSnatchOH'],
+          }),
+          check({
+            id: 'ohs-lock', label: 'Overhead squat: elbows locked', value: lock, display: deg(lock),
+            status: grade(lock, (v) => v >= 165, (v) => v >= 155), at: up, frame: worst(S.elbow, down, up, (v) => -v),
+            ok: 'Arms locked all the way', bad: 'Elbows bend in the squat: push up into the bar',
+            why: 'Locked elbows put the bar on the skeleton instead of the triceps. Bending them in the hole is how snatches are lost.',
+            limit: 'Pass ≥ 165° throughout, warn ≥ 155°', basis: 'estimate', sources: [],
+          }),
+          neckCheck(S, 'ohs-neck', 'Overhead squat: bar over the back of the neck', down, up),
+        );
+      }
+      checks.push(recoveryCheck(S, `${prefix}recover`, `${name}: stable recovery`, bottom, up));
+      const peak = max(win(S.speed, bottom, up));
+      const metrics: Metric[] = [
+        { id: `${prefix}knee`, label: 'Bottom knee angle', value: S.knee[bottom], display: deg(S.knee[bottom]), at: bottom },
+        { id: `${prefix}hip-knee`, label: 'Bottom: hip vs knee', value: depth, display: scm(depth), at: bottom },
+        { id: `${prefix}down`, label: 'Time down', value: t[bottom] - t[down], display: secs(t[bottom] - t[down]), at: bottom },
+        { id: `${prefix}up`, label: 'Time up', value: t[up] - t[bottom], display: secs(t[up] - t[bottom]), at: up },
+      ];
+      const marks: Record<string, number> = { down, up: bottom };
+      if (low) marks.lower = low.lowerStart;
+      return { start: down, end, marks, peakSpeed: peak, peakAt: up, metrics, checks };
+    },
+  };
+}
 
-  // ---- cleans without a jerk ----
-  for (const c of cleans) {
-    if (used.has(c)) continue;
-    const pa = cleanAnalysis(S, c);
-    // The rep ends once the bar leaves the shoulders (dropped or lowered) or after a short hold.
-    let lowerStart: number | undefined;
-    for (let k = c.St; k < S.n; k++) {
-      if (barH[k] < -0.05) { lowerStart = k; break; }
-      if (k - c.St > sec(8)) break;
-    }
-    let end = Math.min(S.n - 1, c.St + sec(2));
-    if (lowerStart != null) {
-      end = lowerStart + 1;
-      while (end < S.n - 1 && end - lowerStart < sec(1.5) && S.speed[end] < -0.08) end++;
-    }
-    pa.metrics.push({
-      id: 'lift-time', label: c.p.hang ? 'Hang to standing' : 'Floor to standing',
-      value: t[c.St] - t[c.p.L], display: secs(t[c.St] - t[c.p.L]), at: c.St,
+type CompDraft = Draft & { group: number; slot: number; move: Move };
+
+/** Walks through the clip finding each entered movement in order. */
+function detectComposition(S: Signals, comp: Composition): { drafts: CompDraft[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const found: { g: number; s: number; m: Move; f: Found }[] = [];
+  let cursor = 0;
+  for (let g = 0; g < comp.repeats; g++) {
+    comp.moves.forEach((m, s) => {
+      const f = m.type === 'lift' ? findLift(S, m, cursor)
+        : m.type === 'jerk' ? findJerk(S, m, cursor)
+          : m.type === 'dip' ? findDip(S, cursor)
+            : findSquat(S, m, cursor);
+      if (!f) {
+        const where = [comp.moves.length > 1 ? `movement ${s + 1}` : '', comp.repeats > 1 ? `repeat ${g + 1}` : ''].filter(Boolean).join(', ');
+        warnings.push(`Couldn’t find the ${moveTitle(m).toLowerCase()}${where ? ` (${where})` : ''} in the video.`);
+        return;
+      }
+      found.push({ g, s, m, f });
+      cursor = f.ready + 1;
     });
-    const pm = pullMarks(c.p);
-    reps.push({
-      title: liftTitle('clean', c.p, c.power),
-      variant: { parts: ['clean'], start: c.p.hang ? 'hang' : 'floor', hang: c.p.hang, catch: c.power ? 'power' : 'squat' },
-      start: pm.start, end,
-      marks: { ...pm.marks, catch: c.p.E, stand: c.C, ...(lowerStart != null ? { lower: lowerStart } : {}) },
-      peakSpeed: pa.peakSpeed, peakAt: c.C, metrics: pa.metrics, checks: pa.checks,
-    });
   }
-  return reps.sort((x, y) => x.start - y.start);
+  const drafts = found.map((x, k) => {
+    const next = found[k + 1];
+    const limit = next ? next.f.start - 1 : S.n - 1;
+    // No lowering when the bar stays where the next movement needs it (in the rack, or overhead).
+    const keep = next && ((needsRack(next.m) && endsInRack(x.m)) || (next.m.type === 'overhead-squat' && endsOverhead(x.m)));
+    return { ...x.f.build(Math.max(limit, x.f.ready), !keep), title: moveTitle(x.m), group: x.g, slot: x.s, move: x.m };
+  });
+  return { drafts, warnings };
 }
 
 // ---------- main ----------
+/** Give either a composition (Olympic lifts) or a press. */
 export interface AnalyzeOptions {
   heightCm: number;
-  exercise: ExerciseId;
+  composition?: Composition;
+  press?: PressId;
+}
+
+/** "Hang snatch pull, from above the knee → Snatch · ×2" */
+export function compositionTitle(c: Composition): string {
+  return c.moves.map(moveTitle).join(' → ') + (c.repeats > 1 ? ` · ×${c.repeats}` : '');
 }
 
 export function analyze(track: PoseTrack, opts: AnalyzeOptions): Analysis {
@@ -1186,20 +1387,38 @@ export function analyze(track: PoseTrack, opts: AnalyzeOptions): Analysis {
       const lineX = s.x + ((a.x - s.x) * (h.y - s.y)) / dy;
       return ((h.x - lineX) * facing) / ppm[i];
     }),
+    barNose: bar.map((b, i) => (J.nose[i].y - b.y) / ppm[i]),
+    feetGap: (() => {
+      // Both ankles: in a split the far leg is often half hidden, but its ankle is still placed well apart.
+      const aL = series(CHAIN.L.an), aR = series(CHAIN.R.an);
+      return aL.map((p, i) => Math.abs(p.x - aR[i].x) / ppm[i]);
+    })(),
+    standHip: 0,
   };
+  S.standHip = percentile(S.hipH, 90);
 
-  const def = EXERCISES[opts.exercise];
-  const drafts =
-    opts.exercise === 'snatch' ? detectSnatch(S)
-      : opts.exercise === 'clean-jerk' ? detectCleanJerk(S)
-        : detectPress(S, opts.exercise === 'push-press');
+  if (!opts.composition === !opts.press) throw new Error('Give either a composition or a press.');
+  let drafts: (Draft & Partial<Pick<Rep, 'group' | 'slot' | 'move'>>)[];
+  let warnings: string[] = [];
+  let title: string;
+  if (opts.composition) {
+    const errs = validateComposition(opts.composition);
+    if (errs.length) throw new Error(errs.join(' '));
+    ({ drafts, warnings } = detectComposition(S, opts.composition));
+    title = compositionTitle(opts.composition);
+  } else {
+    drafts = detectPress(S, opts.press === 'push-press');
+    title = PRESSES[opts.press!].title;
+  }
 
   const reps: Rep[] = drafts.map((d, index) => ({
     ...d,
     index,
-    title: d.title ?? def.title,
-    variant: d.variant ?? {},
-    phases: d.phases ?? def.phases.filter((p) => d.marks[p] != null),
+    title: d.title ?? title,
+    group: d.group ?? index,
+    slot: d.slot ?? 0,
+    warnings: d.warnings ?? [],
+    phases: d.phases ?? phaseOrder(d.marks, opts.press ? PRESSES[opts.press].phases : undefined),
   }));
   // Compare speed only between reps of the same lift (a jerk's speed says nothing about a clean's).
   for (const r of reps) {
@@ -1224,9 +1443,10 @@ export function analyze(track: PoseTrack, opts: AnalyzeOptions): Analysis {
     repOf[k] = ri;
   }
 
-  const oly = def.kind === 'oly';
+  const oly = !!opts.composition;
   return {
-    exercise: opts.exercise, fps, n, duration: track.duration, width: track.width, height: track.height,
+    kind: oly ? 'oly' : 'press', title, composition: opts.composition, warnings,
+    fps, n, duration: track.duration, width: track.width, height: track.height,
     t: S.t, valid, side, facing, pxPerM, groundY, midfoot, joints, bar, barH, barFloor, speed,
     knee: S.knee, hipAng: S.hipAng, hipH: S.hipH, elbow: S.elbow, torso: S.torso, forearm: S.forearm,
     upperArm: S.upperArm, barFwd: S.barFwd, hipFwd: S.hipFwd,
@@ -1234,6 +1454,13 @@ export function analyze(track: PoseTrack, opts: AnalyzeOptions): Analysis {
     chartVals: oly ? barFloor : barH,
     phase, repOf, reps,
   };
+}
+
+/** Phases in the order they happened. Two phases on the same frame keep only the later one. */
+function phaseOrder(marks: Record<string, number>, order?: string[]): string[] {
+  const names = order ? order.filter((p) => marks[p] != null) : Object.keys(marks);
+  const sorted = names.slice().sort((a, b) => marks[a] - marks[b]);
+  return sorted.filter((p, k) => k + 1 >= sorted.length || marks[sorted[k + 1]] > marks[p]);
 }
 
 const W: Record<Status, number> = { pass: 1, warn: 0.5, fail: 0 };

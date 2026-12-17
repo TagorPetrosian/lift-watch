@@ -1,10 +1,8 @@
 // Synthetic lifts generated with a small 2D body model (leg + arm IK driven by keyframes),
-// used to sanity-check rep detection, phases, metrics and checks for every exercise.
+// used to sanity-check movement detection, phases, metrics, checks and warnings for every movement.
 // Run: npm test
 import { readFileSync } from 'node:fs';
-import { analyze, repScore, type ExerciseId } from '../src/analysis.ts';
-
-
+import { analyze, repScore, validateComposition, type PressId, type Move, type LiftStart, type Finish } from '../src/analysis.ts';
 
 type V = { x: number; h: number }; // metres: x forward (lifter faces +x), h above floor
 type BarK = { abs: [h: number, x: number] } | { sh: [dy: number, dx: number] };
@@ -75,49 +73,111 @@ function simulate(kfs: KF[], reps: number, repLen: number, pressRack = false, le
   return { fps, width: 800, height: 1300, duration, frames };
 }
 
-const SCENARIOS: { ex: ExerciseId; reps: number; repLen: number; kfs: KF[]; liftoff: number; pressRack?: boolean; title?: string; phases?: string[] }[] = [
+// ---------- keyframe pieces ----------
+const SETUP = (t: number): KF => [t, 0.54, 55, { abs: [0.22, 0.018] }, -0.39];
+const OFF_FLOOR = (t: number): KF => [t, 0.8, 50, { abs: [0.56, -0.02] }, -0.37];
+
+const L = (lift: 'snatch' | 'clean', start: LiftStart, finish: Finish): Move => ({ type: 'lift', lift, start, finish });
+const SNATCH = L('snatch', 'floor', 'squat');
+const PUSH_JERK: Move = { type: 'jerk', style: 'push' };
+
+interface Scenario {
+  name: string;
+  /** A press, or the composition done in each cycle of the keyframes. */
+  what: PressId | Move[];
+  reps: number; // cycles of the keyframes
+  repLen: number;
+  kfs: KF[];
+  /** Seconds into a cycle where the first movement starts. */
+  liftoff: number;
+  pressRack?: boolean;
+  titles?: string[]; // per movement in a cycle
+  phases?: string[][]; // per movement in a cycle
+  minScore?: number;
+}
+
+const SCENARIOS: Scenario[] = [
   {
-    ex: 'push-press', reps: 3, repLen: 3.2, liftoff: 0.3, pressRack: true,
+    name: 'push press', what: 'push-press', reps: 3, repLen: 3.2, liftoff: 0.3, pressRack: true,
     kfs: [[0, 0.98, 0, PRESS_RACK], [0.3, 0.98, 0, PRESS_RACK], [0.6, 0.9, 0, PRESS_RACK, -0.05], [0.75, 0.98, 0, { sh: [0.1, 0.03] }],
       [1.5, 0.98, 0, OH], [1.8, 0.98, 0, OH], [2.6, 0.98, 0, PRESS_RACK], [3.2, 0.98, 0, PRESS_RACK]],
   },
   {
-    ex: 'snatch', reps: 2, repLen: 5.5, liftoff: 0.5, title: 'Snatch',
-    kfs: [[0, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [0.5, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [1.0, 0.8, 50, { abs: [0.56, -0.02] }, -0.37],
+    name: 'snatch', what: [SNATCH], reps: 2, repLen: 5.5, liftoff: 0.5, titles: ['Snatch'],
+    phases: [['pull 1', 'pull 2', 'turnover', 'recover', 'lower']],
+    kfs: [SETUP(0), SETUP(0.5), OFF_FLOOR(1.0),
       [1.3, 1.02, -5, { abs: [0.95, 0] }], [1.5, 0.8, 5, { abs: [1.3, 0.02] }], [1.8, 0.45, 15, { sh: [0.6, 0.085] }],
       [2.2, 0.45, 15, { sh: [0.6, 0.085] }], [3.0, 0.98, 0, OH], [4.0, 0.98, 0, OH], [4.6, 0.98, 10, { abs: [0.9, 0.05] }],
       [5.5, 0.98, 10, { abs: [0.9, 0.05] }]],
   },
   {
-    ex: 'clean-jerk', reps: 2, repLen: 8.5, liftoff: 0.5, title: 'Clean & jerk',
-    kfs: [[0, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [0.5, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [1.0, 0.8, 50, { abs: [0.56, -0.02] }, -0.37],
+    name: 'clean → push jerk', what: [L('clean', 'floor', 'squat'), PUSH_JERK], reps: 2, repLen: 8.5, liftoff: 0.5,
+    titles: ['Clean', 'Push / power jerk'],
+    phases: [['pull 1', 'pull 2', 'catch', 'stand'], ['dip', 'drive', 'receive', 'recover', 'lower']],
+    kfs: [SETUP(0), SETUP(0.5), OFF_FLOOR(1.0),
       [1.3, 1.02, -5, { abs: [0.85, 0] }], [1.5, 0.8, 10, { abs: [1.25, 0.03] }], [1.75, 0.45, 20, RACK], [2.0, 0.45, 20, RACK],
       [2.8, 0.98, 0, RACK], [3.8, 0.98, 0, RACK], [4.1, 0.81, 0, RACK, -0.05], [4.3, 1.02, 0, { sh: [0.2, 0.05] }],
       [4.55, 0.8, 0, OH], [5.4, 0.98, 0, OH], [6.4, 0.98, 0, OH], [7.0, 0.98, 10, { abs: [0.9, 0.05] }], [8.5, 0.98, 10, { abs: [0.9, 0.05] }]],
   },
   {
     // Stand with the bar, lower it to mid-thigh, pause, then snatch and catch above parallel.
-    ex: 'snatch', reps: 2, repLen: 5.5, liftoff: 0.5, title: 'Hang power snatch, from mid-thigh',
-    phases: ['hang', 'pull 2', 'turnover', 'recover', 'lower'],
+    name: 'hang power snatch', what: [L('snatch', 'above-knee', 'power')], reps: 2, repLen: 5.5, liftoff: 0.5,
+    titles: ['Hang power snatch, from above the knee'], phases: [['hang', 'pull 2', 'turnover', 'recover', 'lower']],
     kfs: [[0, 0.98, 0, { abs: [0.86, 0.03] }], [0.5, 0.98, 0, { abs: [0.86, 0.03] }], [1.1, 0.86, 30, { abs: [0.66, 0.04] }, -0.13],
       [1.4, 0.86, 30, { abs: [0.66, 0.04] }, -0.13], [1.65, 1.02, -5, { abs: [0.95, 0] }], [1.85, 0.85, 5, { abs: [1.3, 0.02] }],
       [2.1, 0.76, 8, OH], [2.4, 0.76, 8, OH], [3.0, 0.98, 0, OH], [4.0, 0.98, 0, OH],
       [4.6, 0.98, 10, { abs: [0.86, 0.03] }], [5.5, 0.98, 0, { abs: [0.86, 0.03] }]],
   },
   {
-    // Power clean from the floor, stand, then lower the bar to the hips: no jerk.
-    ex: 'clean-jerk', reps: 2, repLen: 6, liftoff: 0.5, title: 'Power clean',
-    phases: ['pull 1', 'pull 2', 'catch', 'stand', 'lower'],
-    kfs: [[0, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [0.5, 0.54, 55, { abs: [0.22, 0.018] }, -0.39], [1.0, 0.8, 50, { abs: [0.56, -0.02] }, -0.37],
+    // Power clean from the floor, stand, then lower the bar to the hips.
+    name: 'power clean', what: [L('clean', 'floor', 'power')], reps: 2, repLen: 6, liftoff: 0.5, titles: ['Power clean'],
+    phases: [['pull 1', 'pull 2', 'catch', 'stand', 'lower']],
+    kfs: [SETUP(0), SETUP(0.5), OFF_FLOOR(1.0),
       [1.3, 1.02, -5, { abs: [0.85, 0] }], [1.5, 0.85, 8, { abs: [1.25, 0.03] }], [1.7, 0.75, 15, RACK], [1.9, 0.75, 15, RACK],
       [2.5, 0.98, 0, RACK], [3.8, 0.98, 0, RACK], [4.4, 0.98, 0, { abs: [0.88, 0.05] }], [6.0, 0.98, 0, { abs: [0.88, 0.05] }]],
   },
   {
     // Clip starts with the bar already racked: jerk only.
-    ex: 'clean-jerk', reps: 2, repLen: 5, liftoff: 0.8, title: 'Jerk',
-    phases: ['dip', 'drive', 'receive', 'recover', 'lower'],
+    name: 'push jerk', what: [PUSH_JERK], reps: 2, repLen: 5, liftoff: 0.8, titles: ['Push / power jerk'],
+    phases: [['dip', 'drive', 'receive', 'recover', 'lower']],
     kfs: [[0, 0.98, 0, RACK], [0.8, 0.98, 0, RACK], [1.1, 0.81, 0, RACK, -0.05], [1.3, 1.02, 0, { sh: [0.2, 0.05] }],
       [1.55, 0.8, 0, OH], [2.4, 0.98, 0, OH], [3.4, 0.98, 0, OH], [4.2, 0.98, 0, RACK], [5.0, 0.98, 0, RACK]],
+  },
+  {
+    // Pull from the floor to full extension with a shrug, then back down: no catch.
+    name: 'snatch pull', what: [L('snatch', 'floor', 'pull')], reps: 2, repLen: 3.5, liftoff: 0.5, titles: ['Snatch pull'],
+    phases: [['pull 1', 'pull 2', 'lower']],
+    kfs: [SETUP(0), SETUP(0.5), OFF_FLOOR(1.0), [1.3, 1.02, -5, { abs: [0.95, 0] }], [1.45, 1.02, -5, { abs: [1.1, 0] }],
+      [1.75, 0.98, 0, { abs: [0.9, 0.03] }],
+      SETUP(2.6), SETUP(3.5)],
+  },
+  {
+    // Snatch pull, back to the floor, then a snatch: one composition, twice.
+    name: 'snatch pull → snatch', what: [L('snatch', 'floor', 'pull'), SNATCH], reps: 2, repLen: 8.2, liftoff: 0.5,
+    titles: ['Snatch pull', 'Snatch'],
+    kfs: [SETUP(0), SETUP(0.5), OFF_FLOOR(1.0), [1.3, 1.02, -5, { abs: [0.95, 0] }], [1.45, 1.02, -5, { abs: [1.1, 0] }],
+      [1.75, 0.98, 0, { abs: [0.9, 0.03] }],
+      SETUP(2.6), SETUP(3.2), OFF_FLOOR(3.7), [4.0, 1.02, -5, { abs: [0.95, 0] }], [4.2, 0.8, 5, { abs: [1.3, 0.02] }],
+      [4.5, 0.45, 15, { sh: [0.6, 0.085] }], [4.9, 0.45, 15, { sh: [0.6, 0.085] }], [5.7, 0.98, 0, OH], [6.7, 0.98, 0, OH],
+      [7.3, 0.98, 10, { abs: [0.9, 0.05] }], [8.2, 0.98, 10, { abs: [0.9, 0.05] }]],
+  },
+  {
+    name: 'front squat', what: [{ type: 'front-squat' }], reps: 2, repLen: 4, liftoff: 0.8, titles: ['Front squat'],
+    phases: [['down', 'up']], minScore: 0,
+    kfs: [[0, 0.98, 0, RACK], [0.8, 0.98, 0, RACK], [1.8, 0.42, 15, RACK], [2.2, 0.42, 15, RACK], [3.2, 0.98, 0, RACK], [4.0, 0.98, 0, RACK]],
+  },
+  {
+    name: 'overhead squat', what: [{ type: 'overhead-squat' }], reps: 2, repLen: 4, liftoff: 0.8, titles: ['Overhead squat'],
+    phases: [['down', 'up']], minScore: 0,
+    kfs: [[0, 0.98, 0, OH], [0.8, 0.98, 0, OH], [1.8, 0.45, 10, OH], [2.2, 0.45, 10, OH], [3.2, 0.98, 0, OH], [4.0, 0.98, 0, OH]],
+  },
+  {
+    // A dip on its own, stand, then the jerk with its own dip.
+    name: 'dip → push jerk', what: [{ type: 'dip' }, PUSH_JERK], reps: 2, repLen: 6.5, liftoff: 0.8, titles: ['Dip', 'Push / power jerk'],
+    phases: [['dip', 'up'], ['dip', 'drive', 'receive', 'recover', 'lower']],
+    kfs: [[0, 0.98, 0, RACK], [0.8, 0.98, 0, RACK], [1.1, 0.81, 0, RACK, -0.05], [1.5, 0.98, 0, RACK], [2.3, 0.98, 0, RACK],
+      [2.6, 0.81, 0, RACK, -0.05], [2.8, 1.02, 0, { sh: [0.2, 0.05] }], [3.05, 0.8, 0, OH], [3.9, 0.98, 0, OH], [4.9, 0.98, 0, OH],
+      [5.7, 0.98, 0, RACK], [6.5, 0.98, 0, RACK]],
   },
 ];
 
@@ -126,66 +186,105 @@ const expect = (cond: boolean, msg: string) => {
   console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${msg}`);
   if (!cond) ok = false;
 };
+const run = (sc: Scenario, what: PressId | Move[] = sc.what) =>
+  analyze(simulate(sc.kfs, sc.reps, sc.repLen, sc.pressRack), {
+    heightCm: HEIGHT_CM, ...(typeof what === 'string' ? { press: what } : { composition: { moves: what, repeats: sc.reps } }),
+  });
+const scenario = (name: string) => SCENARIOS.find((x) => x.name === name)!;
 
 for (const sc of SCENARIOS) {
-  const A = analyze(simulate(sc.kfs, sc.reps, sc.repLen, sc.pressRack), { heightCm: HEIGHT_CM, exercise: sc.ex });
-  console.log(`\n== ${sc.ex}: side=${A.side} facing=${A.facing} pxPerM=${A.pxPerM.toFixed(0)} reps=${A.reps.length}`);
+  const A = run(sc);
+  const per = typeof sc.what === 'string' ? 1 : sc.what.length;
+  console.log(`\n== ${sc.name}: side=${A.side} facing=${A.facing} pxPerM=${A.pxPerM.toFixed(0)} reps=${A.reps.length}`);
   expect(Math.abs(A.pxPerM - PPM) / PPM < 0.06, 'scale within 6%');
-  expect(A.reps.length === sc.reps, `found ${sc.reps} reps`);
+  expect(A.reps.length === sc.reps * per, `found ${sc.reps * per} movements`);
+  expect(A.warnings.length === 0, `no clip warnings ${A.warnings.join(' | ')}`);
   for (const r of A.reps) {
-    const phases = r.phases;
-    console.log(`  rep ${r.index + 1} ${r.title} | score ${repScore(r)} | ` + phases.map((p) => `${p} ${A.t[r.marks[p]].toFixed(2)}`).join(' · ') + ` · end ${A.t[r.end].toFixed(2)}`);
+    console.log(`  rep ${r.group + 1}.${r.slot + 1} ${r.title} | score ${repScore(r)} | ` + r.phases.map((p) => `${p} ${A.t[r.marks[p]].toFixed(2)}`).join(' · ') + ` · end ${A.t[r.end].toFixed(2)}`);
     console.log('    ' + r.metrics.map((m) => `${m.label}=${m.display}`).join(' | '));
     console.log('    ' + r.checks.map((c) => `${c.id}=${c.display}:${c.status}`).join('  '));
-    const fr = phases.map((p) => r.marks[p]);
+    const fr = r.phases.map((p) => r.marks[p]);
     expect(fr.every((f, k) => k === 0 || f > fr[k - 1]) && r.end > fr[fr.length - 1], 'phases strictly ordered');
-    const expectedStart = 0.4 + r.index * sc.repLen + sc.liftoff;
-    expect(Math.abs(A.t[r.start] - expectedStart) < 0.2, `rep starts ≈ ${expectedStart.toFixed(2)} s (got ${A.t[r.start].toFixed(2)})`);
-    expect((repScore(r) ?? 0) >= 80, 'clean synthetic rep scores ≥ 80');
-    if (sc.title) expect(r.title === sc.title, `title "${sc.title}" (got "${r.title}")`);
-    if (sc.phases) expect(r.phases.join() === sc.phases.join(), `phases ${sc.phases.join(' → ')} (got ${r.phases.join(' → ')})`);
+    expect(r.warnings.length === 0, `no warnings ${r.warnings.join(' | ')}`);
+    if (r.slot === 0) {
+      const expectedStart = 0.4 + r.group * sc.repLen + sc.liftoff;
+      expect(Math.abs(A.t[r.start] - expectedStart) < 0.2, `starts ≈ ${expectedStart.toFixed(2)} s (got ${A.t[r.start].toFixed(2)})`);
+    }
+    expect((repScore(r) ?? 0) >= (sc.minScore ?? 80), `clean synthetic rep scores ≥ ${sc.minScore ?? 80}`);
+    const title = sc.titles?.[r.slot];
+    if (title) expect(r.title === title, `title "${title}" (got "${r.title}")`);
+    const phases = sc.phases?.[r.slot];
+    if (phases) expect(r.phases.join() === phases.join(), `phases ${phases.join(' → ')} (got ${r.phases.join(' → ')})`);
   }
-  if (sc.ex === 'snatch' && sc.title === 'Snatch') {
+  if (sc.name === 'snatch') {
     for (const r of A.reps) expect(A.knee[r.marks.recover] < 100, 'snatch caught in a deep squat (knee < 100°)');
   }
-  if (sc.title === 'Clean & jerk') {
-    for (const r of A.reps) {
+  if (sc.name === 'clean → push jerk') {
+    for (const r of A.reps.filter((x) => x.slot === 1)) {
       const dip = r.metrics.find((m) => m.id === 'jerk-dip')!.value;
       expect(Math.abs(dip - 0.17) < 0.03, `jerk dip ≈ 17 cm (got ${(dip * 100).toFixed(1)})`);
-      expect(Math.abs(A.t[r.marks.dip] - (0.4 + r.index * sc.repLen + 3.8)) < 0.2, 'jerk dip starts ≈ 3.8 s into the rep');
+      expect(Math.abs(A.t[r.marks.dip] - (0.4 + r.group * sc.repLen + 3.8)) < 0.2, 'jerk dip starts ≈ 3.8 s into the cycle');
     }
   }
 }
-// Variant-specific checks on the synthetic lifts.
+
+// Grading follows what was entered.
 {
-  const ids = (ex: ExerciseId, title: string) => {
-    const sc = SCENARIOS.find((x) => x.title === title)!;
-    const A = analyze(simulate(sc.kfs, sc.reps, sc.repLen, sc.pressRack), { heightCm: HEIGHT_CM, exercise: ex });
-    return A.reps[0].checks.map((c) => c.id);
-  };
+  const ids = (name: string) => run(scenario(name)).reps[0].checks.map((c) => c.id);
   console.log('\n== variant checks');
-  const hang = ids('snatch', 'Hang power snatch, from mid-thigh');
+  const hang = ids('hang power snatch');
   expect(['hang', 'hang-balance', 'hang-arms', 'power-knees', 'power-torso'].every((id) => hang.includes(id)), 'hang power snatch gets hang and power checks');
   expect(!hang.includes('start') && !hang.includes('toward'), 'hang snatch skips floor-only checks');
-  const squat = ids('snatch', 'Snatch');
+  const squat = ids('snatch');
   expect(!squat.some((id) => id.startsWith('power-') || id.startsWith('hang')), 'squat snatch from the floor has no hang/power checks');
-  expect(ids('clean-jerk', 'Power clean').includes('clean-power-knees'), 'power clean gets the power catch check');
+  expect(ids('power clean').includes('clean-power-knees'), 'power clean gets the power catch check');
+  const pull = ids('snatch pull');
+  expect(pull.includes('hang-arms') && pull.includes('ext'), 'pull gets the arms-long and extension checks');
+  expect(!pull.some((id) => ['loop', 'catch-lock', 'catch-feet', 'neck'].includes(id)), 'pull has no catch checks');
+}
+
+// Warnings when the video doesn't look like the entry.
+{
+  console.log('\n== mismatch warnings');
+  const warns = (name: string, what: Move[]) => run(scenario(name), what).reps.flatMap((r) => r.warnings);
+  expect(warns('snatch', [L('snatch', 'floor', 'power')]).some((w) => /squat catch/.test(w)), 'power entered, squat seen');
+  expect(warns('hang power snatch', [L('snatch', 'above-knee', 'squat')]).some((w) => /power catch/.test(w)), 'squat entered, power seen');
+  expect(warns('hang power snatch', [L('snatch', 'floor', 'power')]).some((w) => /seems to start/.test(w)), 'floor entered, hang seen');
+  expect(warns('snatch', [L('snatch', 'hip', 'squat')]).some((w) => /from the floor/.test(w)), 'hang entered, floor seen');
+  expect(warns('push jerk', [{ type: 'jerk', style: 'split' }]).some((w) => /side by side/.test(w)), 'split entered, push seen');
+}
+
+// Compositions that can't be done.
+{
+  console.log('\n== validation');
+  const v = (moves: Move[], repeats = 1) => validateComposition({ moves, repeats });
+  expect(v([L('snatch', 'above-knee', 'pull'), L('snatch', 'above-knee', 'pull'), SNATCH]).length === 0, 'hang snatch pull, hang snatch pull, snatch is fine');
+  expect(v([L('clean', 'floor', 'squat'), { type: 'dip' }, { type: 'jerk', style: 'split' }], 5).length === 0, 'clean, dip, split jerk ×5 is fine');
+  expect(v([SNATCH, { type: 'overhead-squat' }]).length === 0, 'snatch then overhead squat is fine');
+  expect(v([SNATCH, L('clean', 'floor', 'squat')]).some((e) => /same composition/.test(e)), 'snatch + clean is refused');
+  expect(v([SNATCH, PUSH_JERK]).some((e) => /same composition/.test(e)), 'snatch + jerk is refused');
+  expect(v([L('clean', 'floor', 'pull'), PUSH_JERK]).some((e) => /on the shoulders/.test(e)), 'jerk after a clean pull is refused');
+  expect(v([L('snatch', 'floor', 'pull'), { type: 'overhead-squat' }]).some((e) => /overhead/.test(e)), 'overhead squat after a pull is refused');
+  expect(v([SNATCH, SNATCH, SNATCH, SNATCH]).length > 0, 'more than 3 movements is refused');
+  expect(v([SNATCH], 6).length > 0 && v([], 1).length > 0, 'repeats and empty compositions are checked');
 }
 
 // Real clips (local only: tests/ is git-ignored). Each file name says what was lifted.
-const REAL: Record<string, { ex: ExerciseId; titles: string[] }> = {
-  'hang-snatch.json': { ex: 'snatch', titles: ['Hang snatch, from the hip'] },
-  'snatch.json': { ex: 'snatch', titles: ['Power snatch', 'Snatch'] },
-  'clean&jerk.json': { ex: 'clean-jerk', titles: ['Clean & jerk'] },
+const REAL: Record<string, { moves: Move[]; repeats: number; titles: string[] }> = {
+  'hang-snatch.json': { moves: [L('snatch', 'hip', 'squat')], repeats: 1, titles: ['Hang snatch, from the hip'] },
+  'snatch.json': { moves: [SNATCH], repeats: 2, titles: ['Snatch', 'Snatch'] },
+  'clean&jerk.json': { moves: [L('clean', 'floor', 'squat'), { type: 'jerk', style: 'split' }], repeats: 1, titles: ['Clean', 'Split jerk'] },
 };
 const dir = new URL('../tests/tracks/', import.meta.url);
 for (const [file, want] of Object.entries(REAL)) {
   let track;
   try { track = JSON.parse(readFileSync(new URL(file, dir), 'utf8')); } catch { continue; }
-  const A = analyze(track, { heightCm: HEIGHT_CM, exercise: want.ex });
+  const A = analyze(track, { heightCm: HEIGHT_CM, composition: { moves: want.moves, repeats: want.repeats } });
   console.log(`\n== real: ${file}`);
   for (const r of A.reps) console.log(`  rep ${r.index + 1} ${r.title} | score ${repScore(r)} | ` + r.phases.map((p) => `${p} ${A.t[r.marks[p]].toFixed(2)}`).join(' · '));
   expect(A.reps.map((r) => r.title).join() === want.titles.join(), `reps: ${want.titles.join(', ')}`);
+  const w = [...A.warnings, ...A.reps.flatMap((r) => r.warnings)];
+  expect(!w.length, `no warnings ${w.join(' | ')}`);
 }
 
 console.log(ok ? '\nALL OK' : '\nSOME CHECKS FAILED');

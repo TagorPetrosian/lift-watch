@@ -13,19 +13,23 @@
       <div class="start-card">
         <h1>Lift<span>Watch</span></h1>
         <p class="muted">Bar path, speed and form checks from a side-view video. Everything runs on this device.</p>
+        <!-- What was lifted: up to 3 movements in a row, repeated. Filled in by src/main.ts.
+             (push-press and strict-press are still analysed by src/analysis.ts; hidden from the UI for now.) -->
+        <fieldset class="compose">
+          <legend>What did you lift? <span class="muted">up to 3 movements in a row</span></legend>
+          <div id="compose-slots" class="slots"></div>
+          <label class="repeats">Times in a row
+            <select id="opt-repeats"></select>
+          </label>
+          <p id="compose-summary" class="hint summary"></p>
+          <ul id="compose-err" class="hint errs"></ul>
+        </fieldset>
         <label id="drop" class="drop">
           <input id="file" type="file" accept="video/*" hidden />
           <strong><span class="mouse-only">Drop a video here</span><span class="touch-only">Choose a video</span></strong>
           <span class="muted"><span class="mouse-only">or click to choose. </span>Side view, whole body and feet in frame.</span>
         </label>
         <div class="opts">
-          <label>Exercise
-            <select id="opt-ex">
-              <!-- push-press and strict-press are still analysed by src/analysis.ts; hidden from the UI for now. -->
-              <option value="snatch" selected>Snatch</option>
-              <option value="clean-jerk">Clean &amp; jerk</option>
-            </select>
-          </label>
           <label>Lifter height (cm)
             <input id="opt-height" type="number" value="178" min="120" max="230" />
           </label>
@@ -97,6 +101,7 @@
           </header>
           <div id="phases" class="phases"></div>
           <div id="cue" class="cue"></div>
+          <ul id="warn" class="warn-note hidden"></ul>
           <nav id="card-nav" class="card-nav">
             <button data-card="0" class="on">Bar</button><button data-card="1">Checks</button><button data-card="2">Live</button><button data-card="3">Numbers</button>
           </nav>
